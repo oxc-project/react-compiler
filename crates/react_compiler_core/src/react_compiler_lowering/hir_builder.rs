@@ -27,20 +27,22 @@ type BuildResult<'a, 'b> =
 /// State shared mutably across the outer compiled function and all nested
 /// closures lowered within it, eliminating O(closures * bindings) map clones
 /// and merges.
-pub struct LowerSharedState<'a> {
+pub struct LowerSharedState<'a, T = ()> {
+    pub preserved: T,
     pub bindings: FxIndexMap<SymbolId, IdentifierId>,
     pub used_names: IdentIndexMap<'a, SymbolId>,
     pub used_name_counters: IdentHashMap<'a, u32>,
     pub context_identifiers: FxHashSet<SymbolId>,
 }
 
-impl<'a> LowerSharedState<'a> {
+impl<'a, T: Default> LowerSharedState<'a, T> {
     pub fn new(context_identifiers: FxHashSet<SymbolId>) -> Self {
         Self {
             bindings: FxIndexMap::default(),
             used_names: IdentIndexMap::default(),
             used_name_counters: IdentHashMap::default(),
             context_identifiers,
+            preserved: T::default(),
         }
     }
 }
@@ -137,7 +139,7 @@ fn new_block(id: BlockId, kind: BlockKind) -> WipBlock {
 // HirBuilder: helper struct for constructing a CFG
 // ---------------------------------------------------------------------------
 
-pub struct HirBuilder<'a, 'b, S> {
+pub struct HirBuilder<'a, 'b, S: Scopes> {
     completed: OrderedMap<BlockId, BasicBlock<'a>>,
     current: WipBlock,
     entry: BlockId,
@@ -146,7 +148,7 @@ pub struct HirBuilder<'a, 'b, S> {
     /// Maps the outer scope's symbol to the source location where it was referenced.
     context: FxIndexMap<SymbolId, Option<Span>>,
     /// Shared binding / used-name / context-identifier state across parent & nested closures.
-    shared: &'b mut LowerSharedState<'a>,
+    shared: &'b mut LowerSharedState<'a, S::Preserved<'a>>,
     /// Undo log of context identifiers inserted by hoisting inside this builder,
     /// reverted when this builder finishes so nested hoisting never leaks to parent.
     added_context_ids: SmallVec<[SymbolId; 4]>,
@@ -180,7 +182,7 @@ impl<'a, 'b, S: Scopes> HirBuilder<'a, 'b, S> {
     pub fn new(
         env: &'b mut Environment<'a>,
         scope: &'b S,
-        shared: &'b mut LowerSharedState<'a>,
+        shared: &'b mut LowerSharedState<'a, S::Preserved<'a>>,
         function_scope: ScopeId,
         component_scope: ScopeId,
         context: FxIndexMap<SymbolId, Option<Span>>,
@@ -242,6 +244,10 @@ impl<'a, 'b, S: Scopes> HirBuilder<'a, 'b, S> {
 
     /// Access the scope resolver.
     /// Returns the 'b reference to avoid conflicts with mutable borrows on self.
+    pub fn preserved(&mut self) -> &mut S::Preserved<'a> {
+        &mut self.shared.preserved
+    }
+
     pub fn scope(&self) -> &'b S {
         self.scope
     }
@@ -276,7 +282,9 @@ impl<'a, 'b, S: Scopes> HirBuilder<'a, 'b, S> {
 
     /// Borrow the disjoint environment and shared lowering state for lowering a
     /// nested closure without cloning maps.
-    pub fn split_for_nested(&mut self) -> (&mut Environment<'a>, &mut LowerSharedState<'a>) {
+    pub fn split_for_nested(
+        &mut self,
+    ) -> (&mut Environment<'a>, &mut LowerSharedState<'a, S::Preserved<'a>>) {
         (&mut *self.env, &mut *self.shared)
     }
 

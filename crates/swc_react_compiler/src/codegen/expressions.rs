@@ -572,7 +572,7 @@ impl<'a> Backend<'a, '_> {
             }
             I::TypeCastExpression {
                 value,
-                cast: TypeCast::Frontend { annotation, satisfies, .. },
+                cast: TypeCast { annotation: SyntaxRef { span: annotation, .. }, satisfies, .. },
                 ..
             } => {
                 let expr = self.place(value)?;
@@ -593,7 +593,7 @@ impl<'a> Backend<'a, '_> {
                     Box::new(Expr::TsAs(js::TsAsExpr { span: SP, expr, type_ann }))
                 }
             }
-            I::TypeCastExpression { .. } | I::TSEnumDeclaration { .. } => {
+            I::TSEnumDeclaration { .. } => {
                 return Err(unsupported("non-native TypeScript syntax"));
             }
             I::MetaProperty { meta, property, .. } => {

@@ -172,6 +172,7 @@ impl<'a> SwcScopes<'a> {
 }
 
 impl<'a> Scopes for SwcScopes<'a> {
+    type Preserved<'b> = ();
     type Reference = &'a swc::Ident;
     fn resolve(&self, id: Self::Reference) -> Option<SymbolId> {
         self.symbols.get_index_of(&id.to_id()).map(SymbolId::new)

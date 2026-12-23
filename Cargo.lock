@@ -1639,7 +1639,6 @@ dependencies = [
  "indexmap",
  "lazy-regex",
  "oxc_allocator",
- "oxc_ast",
  "oxc_diagnostics",
  "oxc_ecmascript",
  "oxc_index",

@@ -6,7 +6,7 @@ use super::*;
 use crate::EnvironmentConfig;
 use crate::react_compiler_hir::environment::CompiledEnvironmentTemplate;
 use crate::react_compiler_lowering::identifier_loc_index::IdentifierLocIndex;
-use oxc_span::GetSpan;
+
 use rustc_hash::FxHashSet;
 
 /// Directives are part of a function's prologue, even when the parser
@@ -88,6 +88,7 @@ impl<'a> Context<'a> {
     ) -> LowerInnerResult<'a>
     where
         E: Syntax<'a>,
+        E::Scopes<'s>: Scopes<Preserved<'a> = ()>,
         P: IntoIterator<Item = Parameter<T>>,
         T: Target<'a, Expr = E>,
         B: IntoIterator<Item: BodyStatement<'a, Expr = E>>,
@@ -359,17 +360,6 @@ pub fn local<'a, 's, P: Target<'a>>(
     Ok(())
 }
 
-// Both parsers read the same source file. The range identifies the
-// complete preserved declaration, including opaque enum initializers.
-impl std::fmt::Debug for PreservedEnum<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Oxc(node) => node.span.fmt(f),
-            Self::Frontend(span) => span.fmt(f),
-        }
-    }
-}
-
 pub fn using_declaration(builder: &mut HirBuilder<'_, '_, impl Scopes>) {
     builder
         .environment_mut()
@@ -391,7 +381,7 @@ pub fn enum_declaration(
     lower_value_to_temporary(
         builder,
         InstructionValue::TSEnumDeclaration {
-            declaration: PreservedEnum::Frontend(span),
+            declaration: SyntaxRef { span, index: 0 },
             span: Some(span),
         },
     )?;
@@ -416,23 +406,6 @@ pub fn typed_assignment<'a, 's, E: Syntax<'a>>(
     .name(builder, id)?
     .unwrap_or(value);
     Ok(InstructionValue::LoadLocal { place, span: place.span })
-}
-
-// Compare annotations by their position in the same source, cast form
-// and HIR category. Native node IDs and AST debug formats are parser-specific.
-impl std::fmt::Debug for TypeCast<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (annotation, category, satisfies) = match *self {
-            Self::As(t) | Self::Satisfies(t) => {
-                (t.span(), classify_ts_type(t), matches!(self, Self::Satisfies(_)))
-            }
-            Self::Frontend { annotation, category, satisfies } => (annotation, category, satisfies),
-        };
-        f.debug_struct(if satisfies { "Satisfies" } else { "As" })
-            .field("annotation", &annotation)
-            .field("category", &category)
-            .finish()
-    }
 }
 
 pub fn unsafe_reorderable(
@@ -500,8 +473,8 @@ pub fn type_cast<'a, 's, E: Syntax<'a>>(
     category: RawTypeCategory,
     satisfies: bool,
 ) -> Result<InstructionValue<'a>, OxcDiagnostic> {
-    lower_cast(builder, expression, span, category, |_| TypeCast::Frontend {
-        annotation,
+    lower_cast(builder, expression, span, category, |_| TypeCast {
+        annotation: SyntaxRef { span: annotation, index: 0 },
         category,
         satisfies,
     })

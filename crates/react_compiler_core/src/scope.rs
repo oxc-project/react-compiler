@@ -98,6 +98,8 @@ pub enum ImportBindingKind {
 /// reference tokens to dense, file-local symbol IDs. A missing symbol denotes
 /// a global. Reference IDs are only needed when renaming preserved syntax.
 pub trait Scopes {
+    /// Per-root syntax retained by the emitter. Use () for range-based lookup.
+    type Preserved<'a>: Default;
     type Reference: Copy;
 
     fn resolve(&self, reference: Self::Reference) -> Option<SymbolId>;

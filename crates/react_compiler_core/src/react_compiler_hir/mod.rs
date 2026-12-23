@@ -24,7 +24,7 @@ pub use assert_terminal_blocks_exist::{
 pub use assert_valid_block_nesting::assert_valid_block_nesting;
 pub(crate) use assert_valid_block_nesting::{get_scopes, recursively_traverse_items};
 use oxc_allocator::{Allocator, ArenaVec, CloneIn, CloneInOptions};
-use oxc_ast::ast::TSType;
+
 use oxc_diagnostics::OxcDiagnostic;
 use oxc_index::define_nonmax_u32_index_type;
 use oxc_span::Span;
@@ -736,7 +736,7 @@ pub enum InstructionValue<'a> {
     },
     TypeCastExpression {
         value: Place,
-        cast: TypeCast<'a>,
+        cast: TypeCast,
         span: Option<Span>,
     },
     JsxExpression {
@@ -897,7 +897,7 @@ pub enum InstructionValue<'a> {
     /// the compiler retains the runtime statement without modeling its binding
     /// or initializer expressions in HIR.
     TSEnumDeclaration {
-        declaration: PreservedEnum<'a>,
+        declaration: SyntaxRef,
         span: Option<Span>,
     },
     StartMemoize {
@@ -916,31 +916,24 @@ pub enum InstructionValue<'a> {
     },
 }
 
-/// The emitting frontend owns the syntax of opaque enum declarations.
+/// A preserved node may be indexed in a per-root table or found by its
+/// source range. Only the range is stable across different frontend ASTs.
 #[derive(Clone, Copy)]
-#[cfg_attr(not(feature = "external_syntax"), derive(Debug))]
-#[non_exhaustive]
-pub enum PreservedEnum<'a> {
-    Oxc(&'a oxc_ast::ast::TSEnumDeclaration<'a>),
-    #[cfg(feature = "external_syntax")]
-    Frontend(Span),
+pub struct SyntaxRef {
+    pub span: Span,
+    pub index: u32,
+}
+impl std::fmt::Debug for SyntaxRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.span.fmt(f)
+    }
 }
 
-/// A preserved TS type-cast wrapper, aligned with the oxc AST node it was
-/// lowered from. The type subtree is an arena clone made at lowering; codegen
-/// re-emits it, applying identifier renames via semantic reference ids.
-#[derive(Clone, Copy)]
-#[cfg_attr(not(feature = "external_syntax"), derive(Debug))]
-#[non_exhaustive]
-pub enum TypeCast<'a> {
-    /// `expr as T` (`TSAsExpression`) and `<T>expr` (`TSTypeAssertion`)
-    As(&'a TSType<'a>),
-    /// `expr satisfies T` (`TSSatisfiesExpression`)
-    Satisfies(&'a TSType<'a>),
-    /// Other frontends retain their own type trees. The span identifies
-    /// the annotation in the input and the category drives type allocation.
-    #[cfg(feature = "external_syntax")]
-    Frontend { annotation: Span, category: RawTypeCategory, satisfies: bool },
+#[derive(Clone, Copy, Debug)]
+pub struct TypeCast {
+    pub annotation: SyntaxRef,
+    pub category: RawTypeCategory,
+    pub satisfies: bool,
 }
 
 impl<'a> InstructionValue<'a> {

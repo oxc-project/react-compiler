@@ -23,6 +23,7 @@ impl SymbolNames for ScopeResolver<'_> {
 }
 
 impl Scopes for ScopeResolver<'_> {
+    type Preserved<'a> = crate::react_compiler_lowering::build_hir::Preserved<'a>;
     type Reference = Option<ReferenceId>;
 
     fn resolve(&self, reference: Self::Reference) -> Option<SymbolId> {

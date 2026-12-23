@@ -429,6 +429,37 @@ enum FunctionBody<'b, 'a> {
     Expression(&'b oxc::Expression<'a>),
 }
 
+/// Shared by nested closures and outlined functions. The HIR stores small
+/// indices so moving or cloning instructions does not duplicate syntax.
+#[derive(Default)]
+pub struct Preserved<'a> {
+    pub types: Vec<&'a oxc::TSType<'a>>,
+    pub enums: Vec<&'a oxc::TSEnumDeclaration<'a>>,
+}
+
+/// Coarse classification of an oxc TS type, mirroring `lower_type_annotation`
+/// (array / primitive / everything else).
+fn classify_ts_type(ty: &oxc::TSType) -> crate::react_compiler_hir::RawTypeCategory {
+    use crate::react_compiler_hir::RawTypeCategory;
+    match ty {
+        oxc::TSType::TSArrayType(_) => RawTypeCategory::Array,
+        oxc::TSType::TSTypeReference(r) => match &r.type_name {
+            oxc::TSTypeName::IdentifierReference(id) if id.name == "Array" => {
+                RawTypeCategory::Array
+            }
+            _ => RawTypeCategory::Other,
+        },
+        oxc::TSType::TSBooleanKeyword(_)
+        | oxc::TSType::TSNullKeyword(_)
+        | oxc::TSType::TSNumberKeyword(_)
+        | oxc::TSType::TSStringKeyword(_)
+        | oxc::TSType::TSSymbolKeyword(_)
+        | oxc::TSType::TSUndefinedKeyword(_)
+        | oxc::TSType::TSVoidKeyword(_) => RawTypeCategory::Primitive,
+        _ => RawTypeCategory::Other,
+    }
+}
+
 /// Main entry point: lower a function AST node into HIR.
 ///
 /// Receives a `FunctionNode` (discovered by the entrypoint) and lowers it to HIR.
@@ -436,7 +467,7 @@ pub fn lower<'a>(
     func: &FunctionNode<'_, 'a>,
     scope: &ScopeResolver<'_>,
     env: &mut Environment<'a>,
-) -> Result<HirFunction<'a>, OxcDiagnostic> {
+) -> Result<(HirFunction<'a>, Preserved<'a>), OxcDiagnostic> {
     // Extract params, body, generator, is_async, span, scope_id, and the AST function's own id
     // Note: `id` param may include inferred names (e.g., from `const Foo = () => {}`),
     // but the HIR function's `id` field should only include the function's own AST id
@@ -496,7 +527,7 @@ pub fn lower<'a>(
 
     let mut shared = LowerSharedState::new(indices.context_identifiers);
 
-    lower_inner(
+    let hir = lower_inner(
         params,
         body,
         ast_id,
@@ -512,7 +543,8 @@ pub fn lower<'a>(
         scope_id, // component_scope = function_scope for top-level
         true,     // is_top_level
         &indices.identifier_spans,
-    )
+    )?;
+    Ok((hir, shared.preserved))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -526,7 +558,7 @@ fn lower_inner<'a>(
     span: Span,
     scope: &ScopeResolver<'_>,
     env: &mut Environment<'a>,
-    shared: &mut LowerSharedState<'a>,
+    shared: &mut LowerSharedState<'a, Preserved<'a>>,
     context_map: FxIndexMap<SymbolId, Option<Span>>,
     function_scope: ScopeId,
     component_scope: ScopeId,
@@ -738,11 +770,19 @@ fn lower_type_cast_expression<'a>(
     span: oxc_span::Span,
     expression: &oxc::Expression<'a>,
     type_annotation: &oxc::TSType<'a>,
-    cast: fn(&'a oxc::TSType<'a>) -> TypeCast<'a>,
+    satisfies: bool,
 ) -> Result<InstructionValue<'a>, OxcDiagnostic> {
-    lower_cast(builder, OxcExpr(expression), span, classify_ts_type(type_annotation), |allocator| {
-        // Preserve semantic IDs for codegen renames without borrowing the program.
-        cast(allocator.alloc(type_annotation.clone_in_with_semantic_ids(allocator)))
+    let category = classify_ts_type(type_annotation);
+    lower_cast(builder, OxcExpr(expression), span, category, |builder| {
+        let allocator = builder.environment().allocator;
+        let types = &mut builder.preserved().types;
+        let index = u32::try_from(types.len()).expect("too many type annotations");
+        types.push(allocator.alloc(type_annotation.clone_in_with_semantic_ids(allocator)));
+        TypeCast {
+            annotation: SyntaxRef { span: type_annotation.span(), index },
+            category,
+            satisfies,
+        }
     })
 }
 
@@ -2116,27 +2156,15 @@ fn lower_oxc_expression<'a>(
         // `x as T` / `x satisfies T` / `<T>x` lower the inner expression to a
         // temporary and emit a `TypeCastExpression` carrying the type metadata,
         // mirroring the original Babel logic.
-        oxc::Expression::TSAsExpression(ts) => lower_type_cast_expression(
-            builder,
-            ts.span,
-            &ts.expression,
-            &ts.type_annotation,
-            TypeCast::As,
-        ),
-        oxc::Expression::TSSatisfiesExpression(ts) => lower_type_cast_expression(
-            builder,
-            ts.span,
-            &ts.expression,
-            &ts.type_annotation,
-            TypeCast::Satisfies,
-        ),
-        oxc::Expression::TSTypeAssertion(ts) => lower_type_cast_expression(
-            builder,
-            ts.span,
-            &ts.expression,
-            &ts.type_annotation,
-            TypeCast::As,
-        ),
+        oxc::Expression::TSAsExpression(ts) => {
+            lower_type_cast_expression(builder, ts.span, &ts.expression, &ts.type_annotation, false)
+        }
+        oxc::Expression::TSSatisfiesExpression(ts) => {
+            lower_type_cast_expression(builder, ts.span, &ts.expression, &ts.type_annotation, true)
+        }
+        oxc::Expression::TSTypeAssertion(ts) => {
+            lower_type_cast_expression(builder, ts.span, &ts.expression, &ts.type_annotation, false)
+        }
         oxc::Expression::TSInstantiationExpression(ts) => {
             lower_expression(builder, OxcExpr(&ts.expression))
         }
@@ -2932,12 +2960,13 @@ fn lower_statement<'a>(
             // remain outside HIR analysis.
             let span = Some(enum_decl.span);
             let allocator = builder.environment().allocator;
-            let declaration =
-                allocator.alloc(enum_decl.as_ref().clone_in_with_semantic_ids(allocator));
+            let enums = &mut builder.preserved().enums;
+            let index = u32::try_from(enums.len()).expect("too many enums");
+            enums.push(allocator.alloc(enum_decl.as_ref().clone_in_with_semantic_ids(allocator)));
             lower_value_to_temporary(
                 builder,
                 InstructionValue::TSEnumDeclaration {
-                    declaration: PreservedEnum::Oxc(declaration),
+                    declaration: SyntaxRef { span: enum_decl.span, index },
                     span,
                 },
             )?;

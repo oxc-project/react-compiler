@@ -1,4 +1,3 @@
-#[cfg(feature = "external_syntax")]
 pub mod adapter;
 pub mod aggregates;
 pub mod control_flow;
@@ -23,7 +22,7 @@ use crate::react_compiler_lowering::hir_builder::{HirBuilder, LowerSharedState};
 
 use oxc_allocator::Allocator;
 use oxc_allocator::ArenaVec;
-use oxc_ast::ast as oxc;
+
 use oxc_diagnostics::OxcDiagnostic;
 use oxc_span::Span;
 use oxc_str::{Ident, JSChar, JSStr, JSStrBuilder, format_ident};
@@ -468,29 +467,6 @@ pub fn lower_private_name_to_temporary(
     )
 }
 
-/// Coarse classification of an oxc TS type, mirroring `lower_type_annotation`
-/// (array / primitive / everything else).
-pub fn classify_ts_type(ty: &oxc::TSType) -> crate::react_compiler_hir::RawTypeCategory {
-    use crate::react_compiler_hir::RawTypeCategory;
-    match ty {
-        oxc::TSType::TSArrayType(_) => RawTypeCategory::Array,
-        oxc::TSType::TSTypeReference(r) => match &r.type_name {
-            oxc::TSTypeName::IdentifierReference(id) if id.name == "Array" => {
-                RawTypeCategory::Array
-            }
-            _ => RawTypeCategory::Other,
-        },
-        oxc::TSType::TSBooleanKeyword(_)
-        | oxc::TSType::TSNullKeyword(_)
-        | oxc::TSType::TSNumberKeyword(_)
-        | oxc::TSType::TSStringKeyword(_)
-        | oxc::TSType::TSSymbolKeyword(_)
-        | oxc::TSType::TSUndefinedKeyword(_)
-        | oxc::TSType::TSVoidKeyword(_) => RawTypeCategory::Primitive,
-        _ => RawTypeCategory::Other,
-    }
-}
-
 /// Type casts carry syntax for codegen. Only the fallback category
 /// allocates a fresh type variable, which affects subsequent HIR IDs.
 pub fn lower_cast<'a, 's, E: Syntax<'a>>(
@@ -498,17 +474,13 @@ pub fn lower_cast<'a, 's, E: Syntax<'a>>(
     expression: E,
     span: Span,
     category: RawTypeCategory,
-    cast: impl FnOnce(&'a Allocator) -> TypeCast<'a>,
+    cast: impl FnOnce(&mut ExprBuilder<'a, 's, E>) -> TypeCast,
 ) -> Result<InstructionValue<'a>, OxcDiagnostic> {
     let value = lower_expression_to_temporary(builder, expression)?;
     if category == RawTypeCategory::Other {
         builder.make_type();
     }
-    Ok(InstructionValue::TypeCastExpression {
-        value,
-        cast: cast(builder.environment().allocator),
-        span: Some(span),
-    })
+    Ok(InstructionValue::TypeCastExpression { value, cast: cast(builder), span: Some(span) })
 }
 
 /// Bind `value` to a promoted temporary so that codegen emits it as a
@@ -1068,12 +1040,12 @@ pub fn store_function_declaration<'a>(
 
 /// All nested functions inherit the parent context and share the component's
 /// identifier table. Keep capture ordering and registration independent of AST shape.
-pub fn lower_nested<'a>(
-    parent: &mut HirBuilder<'a, '_, impl Scopes>,
+pub fn lower_nested<'a, S: Scopes>(
+    parent: &mut HirBuilder<'a, '_, S>,
     function_scope: ScopeId,
     lower: impl FnOnce(
         &mut Environment<'a>,
-        &mut LowerSharedState<'a>,
+        &mut LowerSharedState<'a, S::Preserved<'a>>,
         FxIndexMap<SymbolId, Option<Span>>,
     ) -> LowerInnerResult<'a>,
 ) -> Result<LoweredFunction, OxcDiagnostic> {

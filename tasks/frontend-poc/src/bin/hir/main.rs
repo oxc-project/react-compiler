@@ -67,7 +67,7 @@ fn native(source: &str, source_type: SourceType) -> Result<Vec<Snapshot>> {
             AstKind::ArrowFunctionExpression(a) => FunctionNode::Arrow(a),
             _ => unreachable!(),
         };
-        let hir = lower(&function, &scope, &mut ctx.env);
+        let hir = lower(&function, &scope, &mut ctx.env).map(|(hir, _)| hir);
         dump.push(check(ctx.env, hir)?);
     }
     Ok(dump)

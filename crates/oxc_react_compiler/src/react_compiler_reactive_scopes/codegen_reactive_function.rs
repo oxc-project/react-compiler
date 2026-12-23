@@ -35,7 +35,6 @@ use crate::react_compiler_hir::Place;
 use crate::react_compiler_hir::PlaceOrSpread;
 use crate::react_compiler_hir::PrimitiveValue;
 use crate::react_compiler_hir::PropertyLiteral;
-use crate::react_compiler_hir::TypeCast;
 use crate::react_compiler_hir::environment::{Environment, OutputMode};
 use crate::react_compiler_hir::reactive::ReactiveBlock;
 use crate::react_compiler_hir::reactive::ReactiveFunction;
@@ -44,6 +43,7 @@ use crate::react_compiler_hir::reactive::ReactiveTerminal;
 use crate::react_compiler_hir::reactive::ReactiveTerminalTargetKind;
 use crate::react_compiler_hir::reactive::ReactiveValue;
 use crate::react_compiler_hir::{ReactiveScopeDependency, ReactiveTerminalStatement};
+use crate::react_compiler_lowering::build_hir::Preserved;
 use crate::scope::ScopeResolver;
 use oxc_diagnostics::OxcDiagnostic;
 use oxc_span::{GetSpan, GetSpanMut, Span};
@@ -77,6 +77,7 @@ pub fn codegen_function<'a>(
     func: &ReactiveFunction<'a>,
     env: &mut Environment<'a>,
     scope: &ScopeResolver<'_>,
+    preserved: &Preserved<'a>,
     unique_identifiers: IdentHashSet<'a>,
     fbt_operands: FxHashSet<IdentifierId>,
     opts: &PluginOptions,
@@ -100,6 +101,7 @@ pub fn codegen_function<'a>(
         oxc_ast::builder::AstBuilder::from_counter(ast.allocator(), ast.counter()),
         env,
         scope,
+        preserved,
         State::new(ast.allocator(), unique_identifiers),
         fbt_operands,
         closure_outline_plan,
@@ -235,7 +237,8 @@ pub fn codegen_function<'a>(
     let outlined_closures = std::mem::take(&mut cx.outlined_closures);
     drop(cx);
 
-    let mut outlined = ox_codegen_outlined(ast, env, scope, fbt_operands_for_outlined, opts)?;
+    let mut outlined =
+        ox_codegen_outlined(ast, env, scope, preserved, fbt_operands_for_outlined, opts)?;
     outlined.extend(outlined_closures);
 
     Ok(OxcCodegenFunction {
@@ -258,6 +261,7 @@ fn ox_codegen_outlined<'a>(
     ast: &oxc_ast::builder::AstBuilder<'a>,
     env: &mut Environment<'a>,
     scope: &ScopeResolver<'_>,
+    preserved: &Preserved<'a>,
     fbt_operands: FxHashSet<IdentifierId>,
     opts: &PluginOptions,
 ) -> Result<
@@ -278,6 +282,7 @@ fn ox_codegen_outlined<'a>(
             &reactive_function,
             env,
             scope,
+            preserved,
             identifiers,
             fbt_operands.clone(),
             opts,
@@ -335,6 +340,7 @@ struct OxcContext<'a, 'env> {
     ast: oxc_ast::builder::AstBuilder<'a>,
     env: &'env mut Environment<'a>,
     scope: &'env ScopeResolver<'env>,
+    preserved: &'env Preserved<'a>,
     state: State<'a, &'a OxValue<'a>>,
     object_methods: FxHashMap<IdentifierId, (InstructionValue<'a>, Option<Span>)>,
     fbt_operands: FxHashSet<IdentifierId>,
@@ -347,6 +353,7 @@ impl<'a, 'env> OxcContext<'a, 'env> {
         ast: oxc_ast::builder::AstBuilder<'a>,
         env: &'env mut Environment<'a>,
         scope: &'env ScopeResolver<'env>,
+        preserved: &'env Preserved<'a>,
         state: State<'a, &'a OxValue<'a>>,
         fbt_operands: FxHashSet<IdentifierId>,
         closure_outline_plan: ClosureOutlinePlan,
@@ -355,6 +362,7 @@ impl<'a, 'env> OxcContext<'a, 'env> {
             ast,
             env,
             scope,
+            preserved,
             state,
             object_methods: FxHashMap::default(),
             fbt_operands,
@@ -1480,15 +1488,10 @@ fn ox_codegen_instruction_nullable<'a>(
                 )));
             }
             InstructionValue::TSEnumDeclaration { declaration, .. } => {
-                use crate::react_compiler_hir::PreservedEnum;
-                let declaration = match declaration {
-                    PreservedEnum::Oxc(node) => ox_reemit_ts_enum_declaration(cx, node),
-                    _ => {
-                        return Err(OxcDiagnostic::error(
-                            "OXC code generation requires a native enum declaration",
-                        ));
-                    }
-                };
+                let declaration = ox_reemit_ts_enum_declaration(
+                    cx,
+                    cx.preserved.enums[declaration.index as usize],
+                );
                 return Ok(Some(oxc::Statement::TSEnumDeclaration(oxc_allocator::Box::new_in(
                     declaration,
                     &cx.ast,
@@ -2106,24 +2109,11 @@ fn ox_codegen_base_instruction_value<'a>(
             // Re-emit the stored TS type into the output allocator (a `clone_in`, with
             // any binding renames applied to identifier references inside the type) and
             // re-wrap the inner expression, matching the baseline output.
-            let wrapped = match cast {
-                TypeCast::Satisfies(ta) => oxc_ast::ast::Expression::new_ts_satisfies_expression(
-                    span,
-                    expr,
-                    ox_reemit_ts_type(cx, ta),
-                    &cx.ast,
-                ),
-                TypeCast::As(ta) => oxc_ast::ast::Expression::new_ts_as_expression(
-                    span,
-                    expr,
-                    ox_reemit_ts_type(cx, ta),
-                    &cx.ast,
-                ),
-                _ => {
-                    return Err(OxcDiagnostic::error(
-                        "OXC code generation requires a native type annotation",
-                    ));
-                }
+            let ta = ox_reemit_ts_type(cx, cx.preserved.types[cast.annotation.index as usize]);
+            let wrapped = if cast.satisfies {
+                oxc::Expression::new_ts_satisfies_expression(span, expr, ta, &cx.ast)
+            } else {
+                oxc::Expression::new_ts_as_expression(span, expr, ta, &cx.ast)
             };
             Ok(OxValue::Expression(wrapped))
         }
@@ -2987,6 +2977,7 @@ fn ox_codegen_inner_function<'a>(
         oxc_ast::builder::AstBuilder::from_counter(cx.ast.allocator(), cx.ast.counter()),
         cx.env,
         cx.scope,
+        cx.preserved,
         state,
         cx.fbt_operands.clone(),
         ClosureOutlinePlan::default(),

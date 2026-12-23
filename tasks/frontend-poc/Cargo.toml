@@ -12,7 +12,7 @@ all = "warn"
 [dependencies]
 cow-utils = { workspace = true }
 convert_case = { workspace = true }
-react_compiler_core = { workspace = true, features = ["external_syntax"] }
+react_compiler_core = { workspace = true }
 oxc_react_compiler = { workspace = true, features = ["experimental_frontend"] }
 swc_react_compiler = { workspace = true }
 oxc_allocator = { workspace = true }

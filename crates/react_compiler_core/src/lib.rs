@@ -24,7 +24,6 @@ pub mod frontend {
         FunctionDirective, FunctionExpressionType, InstructionValue, ObjectPropertyKey, Place,
         PrimitiveValue, RawTypeCategory, TemplateQuasi,
     };
-    #[cfg(feature = "external_syntax")]
     pub use crate::react_compiler_lowering::build_hir::adapter::*;
     pub use crate::react_compiler_lowering::build_hir::syntax::{
         Call, ExprBuilder, Key, Member, Syntax, View,

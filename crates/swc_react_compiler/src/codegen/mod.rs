@@ -716,7 +716,7 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
             })));
         }
         if let ReactiveValue::Instruction(InstructionValue::TSEnumDeclaration {
-            declaration: PreservedEnum::Frontend(loc),
+            declaration: SyntaxRef { span: loc, .. },
             ..
         }) = &instr.value
         {

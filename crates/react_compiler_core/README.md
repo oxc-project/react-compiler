@@ -23,8 +23,8 @@ and reactive scope analysis. The frontend supplies file state through
    temporary expressions. Block snapshots copy handles in either case.
 
 The core still uses OXC libraries for arena allocation, strings, spans, operators,
-diagnostics and ECMAScript conversions. HIR retains native OXC TypeScript nodes
-for existing code generation. The `external_syntax` feature adds adapter helpers
-and source-range representations of preserved type annotations and enums.
-Cargo unifies these variants when building both frontends together. An OXC-only
-build keeps the native representation. Neither frontend constructs another AST.
+diagnostics and ECMAScript conversions. HIR carries source ranges and small
+indices for opaque TypeScript syntax. Each frontend chooses the per-root
+storage via `Scopes::Preserved`. OXC uses an indexed table of arena references
+shared with nested and outlined functions. SWC looks up nodes by source range
+and uses `()` for that table. Neither frontend constructs another AST.

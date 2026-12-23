@@ -20,7 +20,7 @@ doctest = false
 cow-utils = { workspace = true }
 rustc-hash = { workspace = true }
 swc_atoms = { workspace = true }
-react_compiler_core = { workspace = true, features = ["external_syntax"] }
+react_compiler_core = { workspace = true }
 oxc_allocator = { workspace = true }
 oxc_diagnostics = { workspace = true }
 oxc_span = { workspace = true }

@@ -85,7 +85,6 @@ pub fn numeric_key<'a>(
     }
 }
 
-#[cfg(feature = "external_syntax")]
 pub fn shorthand<'a, 's, E: Syntax<'a>>(
     builder: &mut ExprBuilder<'a, 's, E>,
     name: Ident<'a>,

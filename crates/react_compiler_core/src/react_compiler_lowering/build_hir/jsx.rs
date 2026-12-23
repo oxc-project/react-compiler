@@ -45,7 +45,6 @@ pub enum Attribute<'a, J: Jsx<'a>> {
     Spread(J::Expr, Span),
     Named(Ident<'a>, Span, Child<'a, J>),
     Namespaced(&'a str, &'a str, Span, Child<'a, J>),
-    #[cfg(feature = "external_syntax")]
     Invalid,
 }
 
@@ -88,7 +87,6 @@ pub fn lower_jsx<'a, 's, J: Jsx<'a>>(
             Attribute::Namespaced(ns, name, span, value) => {
                 (format_ident!(alloc, "{}:{}", ns, name), span, value)
             }
-            #[cfg(feature = "external_syntax")]
             Attribute::Invalid => return Err(OxcDiagnostic::error("Unsupported JSX attribute")),
         };
         if let Some(place) = lower_child(builder, value)? {

@@ -121,7 +121,6 @@ pub fn target<'a, 's, M: Member<'a>>(
     lower_value_to_temporary(builder, store).map(Some)
 }
 
-#[cfg(feature = "external_syntax")]
 impl patterns::Assignment {
     pub fn member<'a, 's, M: Member<'a>>(
         self,

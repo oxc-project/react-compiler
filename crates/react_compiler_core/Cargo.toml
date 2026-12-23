@@ -16,15 +16,10 @@ include = ["src/**/*", "LICENSE", "README.md"]
 [lib]
 doctest = false
 
-[features]
-# Preserve foreign TypeScript syntax by source range for alternate frontends.
-external_syntax = []
-
 [dependencies]
 hmac-sha256 = { workspace = true }
 lazy-regex = { workspace = true }
 oxc_allocator = { workspace = true }
-oxc_ast = { workspace = true }
 oxc_diagnostics = { workspace = true }
 oxc_ecmascript = { workspace = true }
 oxc_index = { workspace = true }
