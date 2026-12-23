@@ -23,8 +23,9 @@ struct Symbol<'a> {
 
 #[derive(Default)]
 pub struct SwcScopes<'a> {
-    // Lexical scopes crossed during inference outside the compiled root.
-    pub enclosing: Vec<swc_common::SyntaxContext>,
+    // Resolved declarations outside a root which are not visible at module
+    // scope. The resolver gives distinct IDs to names in disjoint scopes.
+    pub enclosing: rustc_hash::FxHashSet<swc::Id>,
     // References to bindings outside this root, including enclosing blocks.
     pub external: rustc_hash::FxHashMap<swc_atoms::Atom, swc_common::SyntaxContext>,
     pub source: &'a str,
@@ -405,7 +406,7 @@ impl Captures<'_, '_> {
         let Some(index) = self.scopes.symbols.get_index_of(&id.to_id()) else {
             // An inferred root can be nested inside an uncompiled function.
             // Its enclosing bindings already have their resolver contexts.
-            if self.scopes.enclosing.contains(&id.ctxt) {
+            if self.scopes.enclosing.contains(&id.to_id()) {
                 let outer = *self.outer.get_or_insert_with(|| {
                     let scope = ScopeId::new(self.scopes.parents.len());
                     self.scopes.parents.push(ROOT);
@@ -665,7 +666,7 @@ impl Visit for Captures<'_, '_> {
 
 // Collect only binding positions. Expressions in computed keys and defaults
 // are visited separately as reads, after all declarations have been indexed.
-struct Bindings<F>(F);
+pub(super) struct Bindings<F>(pub F);
 
 impl<F: FnMut(&swc::Ident)> Visit for Bindings<F> {
     fn visit_ts_type(&mut self, _: &swc::TsType) {}

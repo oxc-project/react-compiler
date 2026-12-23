@@ -43,27 +43,51 @@ use scopes::{ROOT, SwcScopes};
 // The resolver's syntax contexts already distinguish shadowed names.
 // Index runtime bindings outside the selected functions before lowering any
 // root, including declarations inside top-level branches and loop heads.
-struct ModuleBindings<'s, 'a> {
+#[derive(Clone, Copy)]
+enum Region {
+    Module,
+    Block,
+    Function,
+}
+
+struct OuterBindings<'s, 'a> {
+    region: Region,
     scopes: &'s mut SwcScopes<'a>,
     error: Option<&'static str>,
 }
 
-impl ModuleBindings<'_, '_> {
+impl OuterBindings<'_, '_> {
     fn bind(&mut self, id: &swc::Ident, kind: BindingKind) {
-        if let Err(error) = self.scopes.bind(id, ROOT, kind) {
+        if matches!(self.region, Region::Function)
+            || (matches!(self.region, Region::Block) && kind != BindingKind::Var)
+        {
+            self.scopes.enclosing.insert(id.to_id());
+        } else if let Err(error) = self.scopes.bind(id, ROOT, kind) {
             self.error = Some(error);
         }
     }
     fn variables(&mut self, decls: &[swc::VarDeclarator], kind: BindingKind) {
         for d in decls {
-            if let Err(error) = self.scopes.bind_pattern(&d.name, ROOT, kind, None) {
-                self.error = Some(error);
-            }
+            self.pattern(&d.name, kind);
         }
+    }
+    fn pattern(&mut self, pat: &swc::Pat, kind: BindingKind) {
+        pat.visit_with(&mut scopes::Bindings(|id: &swc::Ident| self.bind(id, kind)));
     }
 }
 
-impl Visit for ModuleBindings<'_, '_> {
+impl Visit for OuterBindings<'_, '_> {
+    // Nested statements can declare block-scoped bindings, but var still
+    // belongs to the enclosing function or module. Index before discovery
+    // so references to later declarations also keep their resolver identity.
+    fn visit_stmt(&mut self, stmt: &swc::Stmt) {
+        let parent = self.region;
+        if matches!(parent, Region::Module) && !matches!(stmt, swc::Stmt::Decl(_)) {
+            self.region = Region::Block;
+        }
+        stmt.visit_children_with(self);
+        self.region = parent;
+    }
     fn visit_expr(&mut self, _: &swc::Expr) {}
     fn visit_ts_module_decl(&mut self, module: &swc::TsModuleDecl) {
         if let swc::TsModuleName::Ident(id) = &module.id
@@ -115,10 +139,8 @@ impl Visit for ModuleBindings<'_, '_> {
         self.variables(&v.decls, BindingKind::Const);
     }
     fn visit_catch_clause(&mut self, c: &swc::CatchClause) {
-        if let Some(p) = &c.param
-            && let Err(error) = self.scopes.bind_pattern(p, ROOT, BindingKind::Let, None)
-        {
-            self.error = Some(error);
+        if let Some(p) = &c.param {
+            self.pattern(p, BindingKind::Let);
         }
         c.body.visit_with(self);
     }
@@ -157,6 +179,36 @@ impl<
     fn root(&mut self, root: Root<'_>, start: u32) {
         self.candidate(root, start, None, false);
     }
+    fn nested(&mut self, root: Root<'_>) {
+        let mut bindings =
+            OuterBindings { scopes: &mut self.scopes, region: Region::Function, error: None };
+        match root {
+            Root::Arrow(a) => {
+                for pat in &a.params {
+                    bindings.pattern(pat, BindingKind::Param);
+                }
+                a.body.visit_with(&mut bindings);
+                a.visit_children_with(self);
+            }
+            Root::Expression(f) => {
+                if let Some(id) = &f.ident {
+                    bindings.bind(id, BindingKind::Local);
+                }
+                self.nested_function(&f.function);
+            }
+            Root::Declaration(f, _) => self.nested_function(f),
+        }
+    }
+
+    fn nested_function(&mut self, f: &swc::Function) {
+        let mut bindings =
+            OuterBindings { scopes: &mut self.scopes, region: Region::Function, error: None };
+        for p in &f.params {
+            bindings.pattern(&p.pat, BindingKind::Param);
+        }
+        f.body.visit_with(&mut bindings);
+        f.visit_children_with(self);
+    }
     fn candidate(&mut self, root: Root<'_>, start: u32, name: Option<&str>, wrapper: bool) {
         if !(self.select)(start - self.base) {
             return;
@@ -173,18 +225,7 @@ impl<
                     .is_some_and(|cfg| matches!(root.gate(self.base, cfg), Ok(Some(_))))
             {
                 // An unselected function may still contain a component or hook.
-                let ctxt = match root {
-                    Root::Declaration(f, _) => f.ctxt,
-                    Root::Expression(f) => f.function.ctxt,
-                    Root::Arrow(a) => a.ctxt,
-                };
-                self.scopes.enclosing.push(ctxt);
-                match root {
-                    Root::Declaration(f, _) => f.visit_children_with(self),
-                    Root::Expression(f) => f.function.visit_children_with(self),
-                    Root::Arrow(a) => a.visit_children_with(self),
-                }
-                self.scopes.enclosing.pop();
+                self.nested(root);
                 return;
             }
             kind
@@ -225,15 +266,8 @@ impl<
     fn visit_ts_module_decl(&mut self, _: &swc::TsModuleDecl) {}
     fn visit_method_prop(&mut self, method: &swc::MethodProp) {
         if self.settings.mode.is_some_and(|m| m != CompilationMode::All) {
-            self.scopes.enclosing.push(method.function.ctxt);
-            method.function.visit_children_with(self);
-            self.scopes.enclosing.pop();
+            self.nested_function(&method.function);
         }
-    }
-    fn visit_block_stmt(&mut self, block: &swc::BlockStmt) {
-        self.scopes.enclosing.push(block.ctxt);
-        block.visit_children_with(self);
-        self.scopes.enclosing.pop();
     }
     fn visit_setter_prop(&mut self, _: &swc::SetterProp) {}
     fn visit_getter_prop(&mut self, _: &swc::GetterProp) {}
@@ -359,7 +393,7 @@ fn lower_selected(
             }
         }
     }
-    let mut bindings = ModuleBindings { scopes: &mut scopes, error: None };
+    let mut bindings = OuterBindings { region: Region::Module, scopes: &mut scopes, error: None };
     program.visit_with(&mut bindings);
     if let Some(error) = bindings.error {
         return Err(OxcDiagnostic::error(error));
