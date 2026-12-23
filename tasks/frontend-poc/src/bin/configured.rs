@@ -1,6 +1,7 @@
 //! Compare configured native compilation, including suppression comments.
 #[path = "../../../../crates/oxc_react_compiler/tests/common/mod.rs"]
 mod common;
+use cow_utils::CowUtils;
 use frontend_poc::{bindings::check_bindings, corpus::module_files, output::same_default_arrow};
 use oxc_allocator::Allocator;
 use oxc_codegen::Codegen;
@@ -213,7 +214,9 @@ fn fixtures(map: &SourceMap, dir: &Path) {
     let mut shared_errors = 0;
     let mut swc_errors = 0;
     for path in [false, true].into_iter().flat_map(|ts| module_files(dir, ts)) {
-        let source = fs::read_to_string(&path).unwrap().replace("\r\n", "\n").replace('\r', "\n");
+        let source = fs::read_to_string(&path).unwrap();
+        let source = source.cow_replace("\r\n", "\n");
+        let source = source.cow_replace('\r', "\n");
         let (ty, options) = common::parse_pragma(&source);
         GLOBALS.set(&Globals::new(), || {
             if compare_source(map, &path, &source, ty, options).is_some() {

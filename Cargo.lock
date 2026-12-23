@@ -343,6 +343,7 @@ name = "frontend-poc"
 version = "0.0.0"
 dependencies = [
  "convert_case",
+ "cow-utils",
  "oxc_allocator",
  "oxc_ast",
  "oxc_codegen",
@@ -1386,6 +1387,12 @@ dependencies = [
  "oxc_span",
  "serde",
  "serde_json",
+ "swc_common",
+ "swc_ecma_ast",
+ "swc_ecma_codegen",
+ "swc_ecma_parser",
+ "swc_ecma_transforms_base",
+ "swc_react_compiler",
 ]
 
 [[package]]

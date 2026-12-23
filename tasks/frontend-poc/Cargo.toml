@@ -10,6 +10,7 @@ default-run = "frontend-poc"
 all = "warn"
 
 [dependencies]
+cow-utils = { workspace = true }
 convert_case = { workspace = true }
 react_compiler_core = { workspace = true, features = ["external_syntax"] }
 oxc_react_compiler = { workspace = true, features = ["experimental_frontend"] }

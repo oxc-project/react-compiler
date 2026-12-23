@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 
 #[path = "../../../crates/oxc_react_compiler/tests/common/mod.rs"]
 mod fixture;
+#[cfg(feature = "swc")]
+mod swc;
 
 #[derive(Deserialize, Serialize)]
 struct Input {
@@ -59,6 +61,17 @@ fn transform(input: Input) -> Output {
 }
 
 fn run() -> io::Result<()> {
+    let transform = match std::env::args().nth(1).as_deref() {
+        None | Some("oxc") => transform,
+        #[cfg(feature = "swc")]
+        Some("swc") => swc::transform,
+        Some(other) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown backend {other}"),
+            ));
+        }
+    };
     let stdout = io::stdout();
     let mut stdout = stdout.lock();
     for line in io::stdin().lock().lines() {
