@@ -20,7 +20,7 @@ use oxc_diagnostics::Diagnostics;
 use oxc_span::{GetSpan, SPAN, SourceType, Span};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::diagnostics::{self, should_panic, with_fallback_label};
+use crate::diagnostics::{self, log_error, should_panic};
 use crate::react_compiler_hir::ReactFunctionType;
 use crate::react_compiler_hir::environment::CompiledEnvironmentTemplate;
 use crate::react_compiler_lowering::FunctionNode;
@@ -908,22 +908,6 @@ pub fn react_wrapper_callee_name<'ast>(callee: &Expression<'ast>) -> Option<&'as
 // -----------------------------------------------------------------------
 // Error handling
 // -----------------------------------------------------------------------
-
-/// Push a failed compilation attempt's diagnostics onto the accumulator.
-fn log_error(err: &Diagnostics, fn_span: Option<Span>, diagnostics: &mut Diagnostics) {
-    // Detect simulated unknown exception (throwUnknownException__testonly). In TS,
-    // exceptions that are not compiler errors surface as a pipeline error carrying
-    // the error message rather than a per-detail compiler error.
-    let is_simulated_unknown = err.len() == 1 && err.iter().all(diagnostics::is_unexpected_error);
-    if is_simulated_unknown {
-        diagnostics.push(diagnostics::pipeline_error(fn_span));
-        return;
-    }
-
-    for diagnostic in err {
-        diagnostics.push(with_fallback_label(diagnostic, fn_span));
-    }
-}
 
 /// Handle an error according to the panicThreshold setting.
 /// Returns Some(CompileResult::Fatal) if the error should be surfaced as fatal,

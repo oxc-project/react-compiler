@@ -17,7 +17,7 @@
 
 use std::fmt::{Debug, Display};
 
-use oxc_diagnostics::{LabeledSpan, OxcDiagnostic, Severity};
+use oxc_diagnostics::{Diagnostics, LabeledSpan, OxcDiagnostic, Severity};
 use oxc_span::Span;
 
 use crate::options::PanicThreshold;
@@ -2685,6 +2685,22 @@ pub fn pipeline_error(span: Option<Span>) -> OxcDiagnostic {
 pub struct LintDiagnostic {
     pub category: ErrorCategory,
     pub diagnostic: OxcDiagnostic,
+}
+
+/// Push a failed compilation attempt's diagnostics onto the accumulator.
+pub fn log_error(err: &Diagnostics, fn_span: Option<Span>, diagnostics: &mut Diagnostics) {
+    // Detect simulated unknown exception (throwUnknownException__testonly). In TS,
+    // exceptions that are not compiler errors surface as a pipeline error carrying
+    // the error message rather than a per-detail compiler error.
+    let is_simulated_unknown = err.len() == 1 && err.iter().all(is_unexpected_error);
+    if is_simulated_unknown {
+        diagnostics.push(pipeline_error(fn_span));
+        return;
+    }
+
+    for diagnostic in err {
+        diagnostics.push(with_fallback_label(diagnostic, fn_span));
+    }
 }
 
 /// Pair a compiler diagnostic with the category in its structured error code.

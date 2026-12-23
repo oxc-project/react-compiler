@@ -236,13 +236,14 @@ impl<'a> Scopes for SwcScopes<'a> {
 // Keep the first use of each free binding in every intervening function.
 // Only captured bindings that are also written need shared mutable storage.
 struct Frame {
+    parameters: bool,
     function: ScopeId,
     statement: Option<u32>,
 }
 
 impl Frame {
     fn new(function: ScopeId) -> Self {
-        Self { function, statement: None }
+        Self { function, statement: None, parameters: false }
     }
 }
 
@@ -339,7 +340,9 @@ impl Captures<'_, '_> {
                 return;
             }
         }
+        self.frames[self.current.index()].parameters = true;
         f.params.visit_with(self);
+        self.frames[self.current.index()].parameters = false;
         f.body.visit_with(self);
         self.current = parent;
     }
@@ -475,7 +478,9 @@ impl Visit for Captures<'_, '_> {
                 return;
             }
         }
+        self.frames[self.current.index()].parameters = true;
         arrow.params.visit_with(self);
+        self.frames[self.current.index()].parameters = false;
         arrow.body.visit_with(self);
         self.current = parent;
     }
@@ -612,7 +617,15 @@ impl Visit for Captures<'_, '_> {
         let opening = &element.opening;
         let id = match &opening.name {
             swc::JSXElementName::Ident(id) if matches!(id.sym.as_ref(), "fbt" | "fbs") => {
-                self.scopes.fbt_scopes.insert(span(id, self.base).start, self.current);
+                // The default parameter environment cannot see declarations in
+                // the function body. All parameters have already been indexed.
+                let mut scope = self.current;
+                while self.frames[scope.index()].parameters
+                    && self.scopes.get_binding(scope, &id.sym).is_none()
+                {
+                    scope = self.scopes.parents[scope.index()];
+                }
+                self.scopes.fbt_scopes.insert(span(id, self.base).start, scope);
                 None
             }
             swc::JSXElementName::Ident(id) if !super::jsx::builtin(&id.sym) => Some(id),

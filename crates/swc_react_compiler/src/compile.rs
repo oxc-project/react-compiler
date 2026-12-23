@@ -6,8 +6,7 @@ use oxc_str::Ident;
 use react_compiler_core::{
     diagnostics::should_panic,
     options::{
-        CompilationMode, CompilerOutputMode, CompilerTarget, PluginOptions,
-        find_directive_disabling_memoization,
+        CompilationMode, CompilerOutputMode, PluginOptions, find_directive_disabling_memoization,
     },
     pipeline::{self, FunctionResult, PipelineContext},
     react_compiler_hir::environment::{CompiledEnvironmentTemplate, OutputMode, UidTable},
@@ -74,14 +73,6 @@ fn directive(item: &js::ModuleItem) -> Option<&str> {
         return s.value.as_str();
     }
     None
-}
-
-fn runtime_module(target: &CompilerTarget) -> &str {
-    match target {
-        CompilerTarget::Version(v) if matches!(v.as_str(), "17" | "18") => "react-compiler-runtime",
-        CompilerTarget::MetaInternal { runtime_module, .. } => runtime_module,
-        _ => "react/compiler-runtime",
-    }
 }
 
 fn runtime_import<'a>(item: &'a js::ModuleItem, runtime: &str) -> Option<&'a js::ImportDecl> {
@@ -198,20 +189,33 @@ fn compile_selected(
     if module
         .body
         .iter()
-        .filter_map(|i| runtime_import(i, runtime_module(&options.target)))
+        .filter_map(|i| runtime_import(i, options.target.runtime_module()))
         .any(imports_cache)
     {
         return Ok(CompileReport::default());
     }
+    if let Some(diagnostics) = react_compiler_core::options::validate_imports(
+        options.environment.validate_blocklisted_imports.as_deref(),
+        module.body.iter().filter_map(|item| {
+            if let js::ModuleItem::ModuleDecl(js::ModuleDecl::Import(i)) = item {
+                Some((i.src.value.as_str()?, super::syntax::span(&*i.src, base.0)))
+            } else {
+                None
+            }
+        }),
+    ) {
+        return Ok(CompileReport {
+            fatal: should_panic(&diagnostics, options.panic_threshold),
+            diagnostics,
+            ..Default::default()
+        });
+    }
     let prefix = module.body.iter().take_while(|i| directive(i).is_some()).count();
-    if find_directive_disabling_memoization(
+    let module_opt_out = find_directive_disabling_memoization(
         module.body[..prefix].iter().filter_map(directive),
         options.custom_opt_out_directives.as_deref(),
     )
-    .is_some()
-    {
-        return Ok(CompileReport::default());
-    }
+    .is_some();
     if unresolved_mark == top_level_mark
         || [unresolved_mark, top_level_mark].contains(&Mark::root())
     {
@@ -273,7 +277,7 @@ fn compile_selected(
                 context.options.custom_opt_out_directives.as_deref(),
             )
             .is_some();
-            let opted_out = opt_out && !context.options.ignore_use_no_forget;
+            let opted_out = module_opt_out || opt_out && !context.options.ignore_use_no_forget;
             let dynamic = context
                 .options
                 .dynamic_gating
@@ -419,7 +423,11 @@ fn compile_selected(
                 Err(errors) => {
                     context.report.fatal =
                         !opt_out && should_panic(&errors, context.options.panic_threshold);
-                    context.report.diagnostics.extend(errors);
+                    react_compiler_core::diagnostics::log_error(
+                        &errors,
+                        Some(root.diagnostic_span(base.0)),
+                        &mut context.report.diagnostics,
+                    );
                     context.report.skipped += 1;
                 }
             }
@@ -446,7 +454,7 @@ fn compile_selected(
             prefix,
             top,
             (context.report.memo_slots > 0)
-                .then(|| (runtime_module(&context.options.target), runtime.as_str())),
+                .then(|| (context.options.target.runtime_module(), runtime.as_str())),
         );
         module.body.extend(helpers);
     }

@@ -484,12 +484,31 @@ impl<'a> Backend<'a, '_> {
                     .collect::<Result<_>>()?;
                 Box::new(Expr::Object(js::ObjectLit { span: SP, props }))
             }
-            I::FunctionExpression { lowered_func, expr_type, name, .. } => self.closure(
-                lowered_func.func,
-                matches!(expr_type, FunctionExpressionType::ArrowFunctionExpression),
-                *name,
-                None,
-            )?,
+            I::FunctionExpression { lowered_func, expr_type, name, name_hint, .. } => {
+                let value = self.closure(
+                    lowered_func.func,
+                    matches!(expr_type, FunctionExpressionType::ArrowFunctionExpression),
+                    *name,
+                    None,
+                )?;
+                if self.env.config.enable_name_anonymous_functions
+                    && name.is_none()
+                    && let Some(hint) = name_hint
+                {
+                    let key = js::PropName::Str(hint.as_str().into());
+                    let prop = js::Prop::KeyValue(js::KeyValueProp { key, value });
+                    let object = Expr::Object(js::ObjectLit {
+                        span: SP,
+                        props: vec![js::PropOrSpread::Prop(Box::new(prop))],
+                    });
+                    Box::new(Expr::Member(member(
+                        Box::new(object),
+                        js::MemberProp::Computed(computed(string(hint))),
+                    )))
+                } else {
+                    value
+                }
+            }
             I::JsxExpression { tag, props, children, .. } => {
                 self.jsx(tag, props, children.as_ref().map(|v| v.as_slice()))?
             }

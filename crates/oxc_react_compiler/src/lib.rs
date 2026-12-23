@@ -8,7 +8,7 @@ mod scope;
 use react_compiler_core::{diagnostics, options, react_compiler_hir, react_compiler_utils};
 
 use crate::react_compiler::entrypoint::imports::{
-    get_react_compiler_runtime_module, has_memo_cache_function_import, validate_restricted_imports,
+    has_memo_cache_function_import, validate_restricted_imports,
 };
 use crate::react_compiler::entrypoint::program::compile_program;
 
@@ -110,8 +110,7 @@ fn run_compiler<'a, const EMIT: bool>(
     outcomes: Option<&mut Vec<FunctionCompilationOutcome>>,
 ) -> CompileResult<'a> {
     // Check for existing runtime imports (file already compiled).
-    if has_memo_cache_function_import(program, &get_react_compiler_runtime_module(&options.target))
-    {
+    if has_memo_cache_function_import(program, options.target.runtime_module()) {
         return CompileResult::Success { output: None, diagnostics: Diagnostics::default() };
     }
 

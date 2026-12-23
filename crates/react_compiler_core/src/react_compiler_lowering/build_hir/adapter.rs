@@ -18,7 +18,7 @@ pub trait BodyStatement<'a>: Statement<'a> {
 pub enum Parameter<P> {
     Pattern(P),
     Rest(P, Span),
-    JsxDefault(P, Span),
+    JsxDefault(P, P, Span),
 }
 
 pub enum Body<E, B> {
@@ -221,6 +221,15 @@ where
     };
     let mut params = ArenaVec::new_in(&alloc);
     for param in f.params {
+        let param = match param {
+            Parameter::JsxDefault(_, original, _)
+                if builder.environment().output_mode
+                    == crate::react_compiler_hir::environment::OutputMode::Lint =>
+            {
+                Parameter::Pattern(original)
+            }
+            other => other,
+        };
         let (path, span, place) = match param {
             Parameter::Pattern(path) => {
                 let span = path.loc();
@@ -234,7 +243,7 @@ where
                 params.push(ParamPattern::Place(Place { span: None, ..place }));
                 (path, span, place)
             }
-            Parameter::JsxDefault(path, span) => {
+            Parameter::JsxDefault(path, _, span) => {
                 builder
                     .environment_mut()
                     .skip_compilation_reason

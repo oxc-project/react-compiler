@@ -38,7 +38,7 @@ pub fn parameter(p: &swc::Pat, base: u32) -> Parameter<Pattern<'_>> {
         swc::Pat::Assign(a)
             if matches!(&*a.right, swc::Expr::JSXElement(_) | swc::Expr::JSXFragment(_)) =>
         {
-            Parameter::JsxDefault(Pattern::new(&a.left, base), span(a, base))
+            Parameter::JsxDefault(Pattern::new(&a.left, base), Pattern::new(p, base), span(a, base))
         }
         swc::Pat::Rest(r) => Parameter::Rest(Pattern::new(&r.arg, base), rest_span(r, base)),
         _ => Parameter::Pattern(Pattern::new(p, base)),

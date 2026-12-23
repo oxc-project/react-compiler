@@ -28,6 +28,22 @@ impl Root<'_> {
         }
     }
 
+    pub fn diagnostic_span(self, base: u32) -> oxc_span::Span {
+        let mut loc = span(&self.span(), base);
+        loc.end = match self {
+            Self::Declaration(_, Some(id)) => return span(id, base),
+            Self::Expression(swc::FnExpr { ident: Some(id), .. }) => return span(id, base),
+            Self::Arrow(a) => match &*a.body {
+                swc::ArrowFunctionBody::Expr(e) => span(&**e, base).start,
+                swc::ArrowFunctionBody::FunctionBody(b) => span(b, base).start + 1,
+            },
+            Self::Expression(f) => {
+                f.function.body.as_ref().map_or(loc.end, |b| span(b, base).start + 1)
+            }
+            Self::Declaration(f, _) => f.body.as_ref().map_or(loc.end, |b| span(b, base).start + 1),
+        };
+        loc
+    }
     pub fn gate<'r>(
         &'r self,
         base: u32,

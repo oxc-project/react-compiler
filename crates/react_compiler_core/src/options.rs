@@ -310,3 +310,29 @@ fn parse_dynamic_gating_directive(value: &str) -> Option<&str> {
 fn is_valid_identifier(s: &str) -> bool {
     is_identifier_name(s) && !is_reserved_keyword(s)
 }
+
+impl CompilerTarget {
+    pub fn runtime_module(&self) -> &str {
+        match self {
+            Self::Version(v) if matches!(v.as_str(), "17" | "18") => "react-compiler-runtime",
+            Self::MetaInternal { runtime_module, .. } => runtime_module,
+            _ => "react/compiler-runtime",
+        }
+    }
+}
+
+/// Validate module sources before building any per-function state.
+pub fn validate_imports<'a>(
+    blocked: Option<&[String]>,
+    imports: impl Iterator<Item = (&'a str, Span)>,
+) -> Option<Diagnostics> {
+    let blocked = blocked.filter(|list| !list.is_empty())?;
+    let restricted: rustc_hash::FxHashSet<_> = blocked.iter().map(String::as_str).collect();
+    let mut errors = Diagnostics::new();
+    for (source, span) in imports {
+        if restricted.contains(source) {
+            errors.push(diagnostics::blocklisted_import(source, span));
+        }
+    }
+    (!errors.is_empty()).then_some(errors)
+}
