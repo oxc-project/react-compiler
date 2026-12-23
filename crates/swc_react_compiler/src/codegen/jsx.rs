@@ -4,6 +4,39 @@ fn container(expr: Box<Expr>) -> js::JSXExprContainer {
     js::JSXExprContainer { span: SP, expr: js::JSXExpr::Expr(expr) }
 }
 
+// JSX strings use entities instead of JS escapes. Re-encode ampersands
+// that would otherwise introduce a second entity during reparsing.
+fn attribute_string(mut literal: js::Str, fbt: bool) -> js::JSXAttrValue {
+    if let Some(s) = literal.value.as_str()
+        && (fbt || (s.bytes().all(|b| (32..127).contains(&b)) && !s.contains(['"', '\\'])))
+    {
+        if s.contains(['"', '\\', '&', '\n', '\r']) {
+            let quote = if s.contains('"') && !s.contains('\'') { '\'' } else { '"' };
+            let mut raw = String::with_capacity(s.len() + 2);
+            raw.push(quote);
+            for (index, part) in s.split('&').enumerate() {
+                if index != 0 {
+                    let entity = part.split_once(';').is_some_and(|(name, _)| {
+                        oxc_syntax::xml_entities::decode_entity(name).is_some()
+                    });
+                    raw.push_str(if entity { "&amp;" } else { "&" });
+                }
+                for ch in part.chars() {
+                    if ch == quote {
+                        raw.push_str("&quot;");
+                    } else {
+                        raw.push(ch);
+                    }
+                }
+            }
+            raw.push(quote);
+            literal.raw = Some(raw.into());
+        }
+        return js::JSXAttrValue::Str(literal);
+    }
+    js::JSXAttrValue::JSXExprContainer(container(Box::new(Expr::Lit(js::Lit::Str(literal)))))
+}
+
 fn namespace(name: &str) -> Option<js::JSXNamespacedName> {
     name.split_once(':').map(|(ns, name)| js::JSXNamespacedName {
         span: SP,
@@ -16,6 +49,9 @@ fn tag(expr: Expr) -> Result<js::JSXElementName> {
     use js::JSXElementName as Name;
     Ok(match expr {
         Expr::Ident(i) => Name::Ident(i),
+        Expr::Lit(js::Lit::Str(s)) => Name::JSXNamespacedName(
+            s.value.as_str().and_then(namespace).ok_or_else(|| unsupported("JSX namespace"))?,
+        ),
         Expr::Member(js::MemberExpr { obj, prop: js::MemberProp::Ident(prop), .. }) => {
             let obj = match tag(*obj)? {
                 Name::Ident(i) => js::JSXObject::Ident(i),
@@ -71,15 +107,10 @@ impl Backend<'_, '_> {
                 }
                 name
             }
-            JsxTag::Builtin(t) => {
-                if matches!(t.name.as_str(), "fbt" | "fbs") {
-                    return Err(unsupported("FBT"));
-                }
-                namespace(&t.name).map_or_else(
-                    || js::JSXElementName::Ident(id(&t.name, self.bindings.unresolved)),
-                    js::JSXElementName::JSXNamespacedName,
-                )
-            }
+            JsxTag::Builtin(t) => namespace(&t.name).map_or_else(
+                || js::JSXElementName::Ident(id(&t.name, self.bindings.unresolved)),
+                js::JSXElementName::JSXNamespacedName,
+            ),
         };
         let mut attrs = Vec::with_capacity(props.len());
         for attr in props {
@@ -96,12 +127,8 @@ impl Backend<'_, '_> {
                         js::JSXAttrName::JSXNamespacedName,
                     );
                     let value = Some(match *self.place(place)? {
-                        Expr::Lit(js::Lit::Str(s))
-                            if s.value
-                                .as_str()
-                                .is_some_and(|v| !v.contains(['"', '\\', '&', '\n', '\r'])) =>
-                        {
-                            js::JSXAttrValue::Str(s)
+                        Expr::Lit(js::Lit::Str(s)) => {
+                            attribute_string(s, self.bindings.fbt.contains(&place.identifier))
                         }
                         expr => js::JSXAttrValue::JSXExprContainer(container(Box::new(expr))),
                     });

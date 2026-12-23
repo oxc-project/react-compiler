@@ -29,7 +29,7 @@ fn measure(batch: &[Input]) -> [u128; 7] {
             let syntax = Syntax::Es(EsSyntax { jsx: true, ..Default::default() });
             let module =
                 parse_file_as_module(&file, syntax, Default::default(), None, &mut errors).unwrap();
-            assert!(errors.is_empty());
+            assert!(errors.is_empty(), "{}", input.name);
             let unresolved = Mark::new();
             let top_level = Mark::new();
             let mut program = Program::Module(module).apply(resolver(unresolved, top_level, false));

@@ -9,18 +9,20 @@ cargo run -p frontend-poc --locked --bin codegen
 ```
 
 The [output runner](src/bin/codegen.rs) compiles 34 [focused fixtures](codegen/fixtures/)
-and 12 existing compiler fixtures with OXC and SWC independently. It selects the
-same roots explicitly and ignores comments. It applies the SWC fixer and
+plus [a methods fixture](codegen/methods.jsx) and 12 existing compiler fixtures
+with OXC and SWC independently. It uses all-functions mode except for the
+explicit selection case and ignores comments. It applies the SWC fixer and
 printer, reparses the result with OXC, and checks syntax and bindings before
 comparing both programs under one printer. This normalization is confined to
 the test. The comparison covers
 cache checks and writes, JSX, callbacks, outlined helpers, control flow, module
 imports, explicit root selection and bailouts. The runner also executes the
-SWC output for `runtime.jsx` in Node with a small memo cache stub, checking
-cache hits, invalidation, early returns and captured values.
+SWC output for `runtime.jsx` and `methods.jsx` in Node with a small memo
+cache stub. These exercises cover cache hits, invalidation, early returns,
+captured values, method names and non-constructible methods.
 
 For each focused fixture and each rewritten JS module in the compiler corpus,
-the runner also checks binding identities. It clears syntax contexts on a test
+the runner also checks binding identities. The corpus runs both SWC APIs. It clears syntax contexts on a test
 copy, resolves it with SWC and compares the two trees' scope and reference
 contexts up to a one-to-one renaming of local marks. Empty, unresolved and
 module contexts must match exactly. The selection fixture also checks that
@@ -58,28 +60,57 @@ to skip such modules entirely would avoid that cost.
 
 ### Matching the work
 
-The driver checks each module before timing. It uses OXC's
-`compile_with_outcomes` to compare compiled root counts, memo slots and
-diagnostic counts with SWC. Each printed result is parsed, semantically
-checked and printed again with OXC. Only matching normalized output and
-counts qualify. This checks syntax and compiler work, without proving runtime
-equivalence. Timed OXC calls use `compile`. Every timed output is hashed
-outside the timers and checked against its own preflight result.
+To run the same checks as CI without timing the compiler, use
 
-Of 1,852 compiler fixtures accepted as JS/JSX modules by SWC, **1,452**
-qualified. The 1,005 rewritten modules contain 1,229 compiled roots and
-5,086 memo slots. The other 447 had no successful rewrites. The first
-difference for each excluded module was compiled root count (135), memo
-slots (4), diagnostic count (20), or normalized native output (241).
-Separately, 32 of the 34 focused fixtures qualified. The other two differed
-in compiled root count. All five generated workloads qualified.
+```sh
+cargo run --locked -p frontend-poc --bin bench_frontends -- 0
+```
 
-The corpus uses OXC's all-functions mode and selects every outer root on
-SWC. Generated modules and the focused selection fixture use OXC inference
-and explicit SWC offsets. In the sparse module, only the final 20 of 200
-functions have uppercase names. SWC assumes selection is supplied by the
-host. The timings exclude disk I/O, comment preservation, source maps and
-preflight checks. They cover JS and JSX with default compiler options.
+The driver checks each input on all four paths before timing. It uses
+OXC's `compile_with_outcomes` for the compiled root and memo slot counts.
+It also compares the ordered diagnostic messages. Each printed result is
+parsed, semantically checked and printed again with OXC. The driver lists
+any mismatches by filename and fails on exclusions. Timed OXC calls use
+`compile`. Every timed output is hashed outside the timers and checked
+against its own preflight result.
+
+### Investigating the original 400 exclusions
+
+At `90784c6`, 1,452 of the 1,852 compiler fixtures accepted by SWC as
+JS/JSX modules passed. The first difference was output in 241 cases, root
+count in 135, diagnostics count in 20 and memo slots in four. These were
+overlapping problems. The following counts show the remaining exclusions
+after each group of changes, in test order.
+
+| Changes                                                                                                      | Remaining |
+| ------------------------------------------------------------------------------------------------------------ | --------: |
+| Original comparison                                                                                          |       400 |
+| Place helpers beside declarations, emit object methods and use shorthand bindings                            |       220 |
+| Match all-functions discovery, parameter semantics, async roots and helper order                             |       102 |
+| Handle FBT, string and numeric literals, hoisted declarations and opt-out diagnostics                        |        50 |
+| Apply shared captured-closure outlining, including method factories                                          |        18 |
+| Match labeled control flow, loop initializers, JSX strings and assignment expressions                        |         6 |
+| Merge runtime imports, preserve existing cache imports, and align remaining loop diagnostics and JSX quoting |         1 |
+
+The original output comparison passes for **1,851 modules**. In
+[`multi-arrow-expr-export-default-gating-test.js`](../../crates/oxc_react_compiler/fixtures/gating/multi-arrow-expr-export-default-gating-test.js),
+SWC's fixer wraps a default-exported arrow in parentheses. When normal
+comparison fails, the runner uses the parsed AST to identify that exact
+expression and checks that dropping just its two delimiters yields the
+expected bytes. It reports this case separately. Four diagnostics with
+matching counts but different messages also now use the shared diagnostics.
+
+All **1,852 modules** qualify for timing with this check. The 1,389 rewritten
+modules contain 1,705 compiled roots and 6,613 memo slots. The other 463
+have no successful rewrites. All 34 focused fixtures and all five generated
+workloads also qualify. Matching here does not establish identical source
+locations or runtime behavior on every input.
+
+The corpus uses all-functions mode on both frontends. Generated modules
+and the focused selection fixture use OXC inference and explicit SWC offsets.
+In the sparse module only the final 20 of 200 functions have uppercase names.
+The timings exclude disk I/O, comment preservation, source maps and preflight
+checks. They cover JS and JSX with default compiler options.
 
 [The measurement script](bench_frontends.py) checks input and output
 fingerprints across fresh processes. Each process discards four warmups,
@@ -88,7 +119,44 @@ sum the rewritten and unchanged batches within each sample before computing
 medians. Time saved is the median of `100 × (1 − native SWC / bridge)` for
 paired samples. Positive values favor native SWC.
 
-### Same-input results on arm64 macOS
+### Full JS/JSX corpus on arm64 macOS
+
+Rust 1.100.1, workspace release profile, 64 measured samples per path in
+four processes. Times are median milliseconds per batch. The middle 50%
+of end-to-end savings against Bridge was 10.53–11.10%. For integration
+from a resolved AST it was 12.37–12.89%. The original run below covered
+400 fewer compiler fixtures and two fewer focused fixtures, so the totals
+cannot measure a regression between revisions.
+
+#### Source to printed output
+
+| Workload                    |     OXC |     SWC |  Bridge | Deferred | Saved vs Bridge | Saved vs Deferred |
+| --------------------------- | ------: | ------: | ------: | -------: | --------------: | ----------------: |
+| All 1,852 compiler fixtures | 163.911 | 177.759 | 198.979 |  197.971 |          10.76% |            10.10% |
+| With rewrites               | 134.829 | 146.993 | 165.119 |  164.287 |          11.10% |            10.45% |
+| Without rewrites            |  28.895 |  30.795 |  33.983 |   33.519 |           9.29% |             8.21% |
+| Focused fixtures            |   1.345 |   1.472 |   1.681 |    1.681 |          13.00% |            12.10% |
+| JSX                         |   3.016 |   3.726 |   4.058 |    4.000 |           7.35% |             6.71% |
+| Callbacks                   |   7.556 |   8.750 |   9.721 |    9.690 |          10.47% |             9.94% |
+| Control flow                |  18.868 |  19.887 |  20.962 |   20.774 |           4.44% |             4.39% |
+| Destructuring and literals  |   6.438 |   7.567 |   8.268 |    8.214 |           8.67% |             7.79% |
+| 20 of 200 selected          |   0.429 |   0.610 |   0.887 |    0.862 |          30.77% |            29.23% |
+
+#### Compiler integration from the host AST
+
+| Workload                    |     OXC |     SWC |  Bridge | Deferred | Saved vs Bridge | Saved vs Deferred |
+| --------------------------- | ------: | ------: | ------: | -------: | --------------: | ----------------: |
+| All 1,852 compiler fixtures | 150.675 | 160.116 | 182.818 |  183.542 |          12.68% |            12.70% |
+| With rewrites               | 124.278 | 132.011 | 151.378 |  151.772 |          12.99% |            13.04% |
+| Without rewrites            |  26.279 |  28.106 |  31.565 |   31.484 |          10.97% |            10.87% |
+| Focused fixtures            |   1.195 |   1.298 |   1.526 |    1.542 |          15.31% |            15.48% |
+| JSX                         |   2.821 |   3.274 |   3.585 |    3.572 |           8.80% |             8.65% |
+| Callbacks                   |   7.130 |   7.746 |   8.727 |    8.741 |          11.86% |            12.00% |
+| Control flow                |  18.318 |  18.961 |  20.013 |   19.918 |           4.59% |             4.93% |
+| Destructuring and literals  |   6.077 |   6.699 |   7.439 |    7.469 |          10.27% |            10.00% |
+| 20 of 200 selected          |   0.313 |   0.376 |   0.658 |    0.666 |          42.65% |            43.40% |
+
+### Original matched subset at `90784c6` on arm64 macOS
 
 Rust 1.100.1, workspace release profile, 64 measured samples per path in
 four processes. All times are median milliseconds per batch. Savings compare

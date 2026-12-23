@@ -38,7 +38,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 struct Counts {
     roots: usize,
     slots: u32,
-    diagnostics: usize,
+    messages: Vec<String>,
 }
 
 struct Output {
@@ -73,7 +73,7 @@ fn oxc(source: &str, mode: CompilationMode, audit: Option<&mut Counts>) -> Resul
             }
         }
         if let CompileResult::Success { diagnostics, .. } = &result {
-            counts.diagnostics = diagnostics.len();
+            counts.messages = diagnostics.iter().map(|d| d.message.to_string()).collect();
         }
         result
     } else {
@@ -116,19 +116,30 @@ fn run(input: &Input, path: Path, audit: Option<&mut Counts>) -> Result<Output> 
         }
         let start = Instant::now();
         if path == Path::Swc {
-            let report = swc_react_compiler::compile_components(
-                &mut program,
-                file.start_pos,
-                &input.source,
-                unresolved,
-                top,
-                |start| start >= input.select_from,
-            )
+            let report = if mode == CompilationMode::All {
+                swc_react_compiler::compile_all(
+                    &mut program,
+                    file.start_pos,
+                    &input.source,
+                    unresolved,
+                    top,
+                )
+            } else {
+                swc_react_compiler::compile_components(
+                    &mut program,
+                    file.start_pos,
+                    &input.source,
+                    unresolved,
+                    top,
+                    |start| start >= input.select_from,
+                )
+            }
             .map_err(|_| "SWC compilation")?;
             if let Some(counts) = audit {
                 counts.roots = report.compiled;
                 counts.slots = report.memo_slots;
-                counts.diagnostics = report.diagnostics.len();
+                counts.messages =
+                    report.diagnostics.iter().map(|d| d.message.to_string()).collect();
             }
         } else {
             // A pristine parser tree can be printed without running the fixer.
@@ -156,6 +167,39 @@ fn normalized(code: &str) -> Result<String> {
     Ok(Codegen::new().build(&parsed.program).code)
 }
 
+// SWC's fixer always wraps a default-exported arrow. Only try this
+// narrower check after the ordinary, parenthesis-preserving comparison
+// failed. Report every input requiring it, including in CI.
+fn same_default_arrow(code: &str, expected: &str) -> bool {
+    use oxc_ast::ast::{ExportDefaultDeclarationKind, Expression, Statement};
+    let arena = Allocator::default();
+    let parsed = Source::from_str(code, SourceType::jsx(), &arena).parse();
+    if !parsed.diagnostics.is_empty() {
+        return false;
+    }
+    for stmt in &parsed.program.body {
+        if let Statement::ExportDefaultDeclaration(export) = stmt
+            && let ExportDefaultDeclarationKind::ParenthesizedExpression(group) =
+                &export.declaration
+            && matches!(group.expression, Expression::ArrowFunctionExpression(_))
+        {
+            // Compare every byte except the two delimiters. Printing the inner
+            // arrow again would retain OXC's parenthesized-function flag.
+            let start = group.span.start as usize;
+            let end = group.span.end as usize;
+            let Some(inner) = code[start..end].strip_prefix('(').and_then(|s| s.strip_suffix(')'))
+            else {
+                return false;
+            };
+            return expected
+                .strip_prefix(&code[..start])
+                .and_then(|s| s.strip_suffix(&code[end..]))
+                == Some(inner);
+        }
+    }
+    false
+}
+
 fn hash(code: &str) -> u64 {
     let mut h = DefaultHasher::new();
     code.hash(&mut h);
@@ -167,12 +211,13 @@ struct Case {
     hashes: [u64; 4],
 }
 
-fn verify(input: Input) -> Result<(Case, Counts)> {
+fn verify(input: &Input) -> Result<([u64; 4], Counts)> {
+    let mut parenthesized = false;
     let mut hashes = [0; 4];
     let mut expected: Option<(Counts, String)> = None;
     for path in PATHS {
         let mut counts = Counts::default();
-        let output = run(&input, path, Some(&mut counts))?;
+        let output = run(input, path, Some(&mut counts))?;
         hashes[path as usize] = hash(&output.code);
         let code = normalized(&output.code)?;
         if let Some((ref prev, ref text)) = expected {
@@ -182,17 +227,28 @@ fn verify(input: Input) -> Result<(Case, Counts)> {
             if counts.slots != prev.slots {
                 return Err("memo slots");
             }
-            if counts.diagnostics != prev.diagnostics {
+            if counts.messages.len() != prev.messages.len() {
                 return Err("diagnostic counts");
             }
+            if counts.messages != prev.messages {
+                eprintln!("{} {path:?}: {:?} vs {:?}", input.name, prev.messages, counts.messages);
+                return Err("diagnostic messages");
+            }
             if code != *text {
+                if same_default_arrow(&code, text) {
+                    parenthesized = true;
+                    continue;
+                }
                 return Err(if path == Path::Swc { "native output" } else { "bridge output" });
             }
         } else {
             expected = Some((counts, code));
         }
     }
-    Ok((Case { input, hashes }, expected.unwrap().0))
+    if parenthesized {
+        eprintln!("Default export parentheses only: {}", input.name);
+    }
+    Ok((hashes, expected.unwrap().0))
 }
 
 #[derive(Default)]
@@ -237,13 +293,16 @@ fn batches() -> [Batch; 8] {
     for (idx, inputs) in bench_inputs::batches("card").into_iter().enumerate() {
         let group = if idx == 6 { "corpus" } else { NAMES[idx] };
         for input in inputs {
-            match verify(input) {
-                Ok((case, counts)) => {
+            match verify(&input) {
+                Ok((hashes, counts)) => {
                     let index = if idx == 6 && counts.roots == 0 { 7 } else { idx };
-                    results[index].push(case, counts);
+                    results[index].push(Case { input, hashes }, counts);
                 }
                 Err(reason) if (1..=5).contains(&idx) => panic!("{}: {reason}", NAMES[idx]),
-                Err(reason) => *excluded.entry((group, reason)).or_insert(0) += 1,
+                Err(reason) => {
+                    eprintln!("{}: {reason}", input.name);
+                    *excluded.entry((group, reason)).or_insert(0) += 1;
+                }
             }
         }
     }
@@ -261,8 +320,9 @@ fn batches() -> [Batch; 8] {
         assert_eq!(batch.roots, 200);
     }
     assert_eq!(results[5].roots, 20);
-    assert!(results[0].cases.len() >= 32);
-    assert!(results[6].cases.len() >= 1000);
+    assert!(excluded.is_empty(), "frontend parity regression");
+    assert!(results[0].cases.len() >= 34);
+    assert!(results[6].cases.len() + results[7].cases.len() >= 1852);
     assert!(!results[7].cases.is_empty());
     results
 }

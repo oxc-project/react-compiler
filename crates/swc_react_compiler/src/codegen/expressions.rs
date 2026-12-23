@@ -1,7 +1,168 @@
 use super::*;
 use oxc_syntax::operator::{BinaryOperator as Op, LogicalOperator, UpdateOperator};
 
+fn js_string(value: oxc_str::JSStr<'_>) -> swc_atoms::Wtf8Atom {
+    if let Some(s) = value.as_str() {
+        return s.into();
+    }
+    let units: Vec<_> = value.encode_utf16().collect();
+    swc_atoms::wtf8::Wtf8Buf::from_ill_formed_utf16(&units).into()
+}
+
 impl<'a> Backend<'a, '_> {
+    fn nested(
+        &mut self,
+        func_id: FunctionId,
+        arrow: bool,
+        name: Option<Ident<'a>>,
+    ) -> Result<Box<Expr>> {
+        let func = codegen::nested_function(&self.env.functions[func_id], self.env)?;
+        // A closure can reference a declaration that appears later.
+        // Give these bindings their enclosing context before entering it.
+        for capture in &self.env.functions[func_id].context {
+            let decl = self.env.identifiers[capture.identifier].declaration_id;
+            let slot = &self.bindings.locals[decl.index()];
+            if slot.get() == SyntaxContext::empty() {
+                slot.set(self.scope);
+            }
+        }
+        let ctxt = self.bindings.fresh();
+        if let Some(p) = &func.self_binding {
+            self.set_context(p, self.bindings.fresh());
+        }
+        let mut inner = Backend {
+            bindings: self.bindings,
+            function: ctxt,
+            scope: ctxt,
+            env: self.env,
+            state: self.state.nested(),
+            plan: Default::default(),
+            factories: Vec::new(),
+            single_use: FxHashMap::default(),
+        };
+        let Output { mut body, params, .. } = inner.function(&func, None)?;
+        self.state.finish_nested(inner.state);
+        Ok(if arrow {
+            let body = if body.stmts.len() == 1
+                && matches!(
+                    body.stmts.first(),
+                    Some(Stmt::Return(js::ReturnStmt { arg: Some(_), .. }))
+                ) {
+                let Some(Stmt::Return(js::ReturnStmt { arg: Some(arg), .. })) = body.stmts.pop()
+                else {
+                    unreachable!()
+                };
+                js::ArrowFunctionBody::Expr(arg)
+            } else {
+                js::ArrowFunctionBody::FunctionBody(body)
+            };
+            Box::new(Expr::Arrow(js::ArrowExpr {
+                ctxt,
+                params,
+                body: Box::new(body),
+                is_async: func.is_async,
+                ..Default::default()
+            }))
+        } else {
+            let ident = match &func.self_binding {
+                Some(p) => Some(self.local(p.identifier)?),
+                None => name.map(|n| id(&n, self.bindings.fresh())),
+            };
+            let function = js::Function {
+                ctxt,
+                params: params.into_iter().map(Into::into).collect(),
+                body: Some(body),
+                is_async: func.is_async,
+                is_generator: func.generator,
+                ..Default::default()
+            };
+            Box::new(Expr::Fn(js::FnExpr { ident, function: Box::new(function) }))
+        })
+    }
+
+    // The shared plan identifies closures that would otherwise retain older
+    // renders' contexts. Emit their bodies against fresh factory parameters,
+    // then restore the outer contexts for subsequent uses in the component.
+    fn closure(
+        &mut self,
+        func_id: FunctionId,
+        arrow: bool,
+        name: Option<Ident<'a>>,
+        method: Option<&js::PropName>,
+    ) -> Result<Box<Expr>> {
+        let Some(captures) = self.plan.remove(&func_id) else {
+            return self.nested(func_id, arrow, name);
+        };
+        let mut seen = IdentHashSet::default();
+        let mut args = Vec::with_capacity(captures.len());
+        let mut slots = Vec::with_capacity(captures.len());
+        for capture in captures {
+            let decl = self.env.identifiers[capture].declaration_id;
+            let local = self.state.name(self.env, capture)?;
+            if matches!(self.state.temp.get(&decl), Some(Some(_)))
+                || self.state.hoisted_names.contains_key(&decl)
+                || !seen.insert(local)
+            {
+                return self.nested(func_id, arrow, name);
+            }
+            args.push(self.local(capture)?);
+            slots.push(decl);
+        }
+        let ctxt = self.bindings.fresh();
+        for decl in &slots {
+            self.bindings.locals[decl.index()].set(ctxt);
+        }
+        let mut value = self.nested(func_id, arrow, name)?;
+        for (decl, arg) in slots.iter().zip(&args) {
+            self.bindings.locals[decl.index()].set(arg.ctxt);
+        }
+        if let Some(key) = method {
+            // Returning ({read() { ... }}).read preserves method semantics.
+            let Expr::Fn(js::FnExpr { function, .. }) = *value else { unreachable!() };
+            let access = match key {
+                js::PropName::Ident(id) => js::MemberProp::Ident(id.clone()),
+                js::PropName::Str(s) => {
+                    js::MemberProp::Computed(computed(Box::new(Expr::Lit(js::Lit::Str(s.clone())))))
+                }
+                _ => return Err(unsupported("computed method factory")),
+            };
+            let prop = js::Prop::Method(js::MethodProp { key: key.clone(), function });
+            let obj = Expr::Object(js::ObjectLit {
+                span: SP,
+                props: vec![js::PropOrSpread::Prop(Box::new(prop))],
+            });
+            value = Box::new(Expr::Member(member(Box::new(obj), access)));
+        }
+        let inner = &self.env.functions[func_id];
+        let hint = inner.id.or(inner.name_hint);
+        let name = loop {
+            let name = self.env.generate_globally_unique_identifier_name(
+                hint.as_deref(),
+                Some(self.bindings.names),
+            );
+            if self.state.unique_identifiers.insert(name) {
+                break name;
+            }
+        };
+        let ident = id(&name, self.bindings.helper_scope);
+        let params = args.iter().map(|i| js::Param::from(Pat::from(id(&i.sym, ctxt)))).collect();
+        let body = js::FunctionBody { span: SP, stmts: vec![self.return_value(value)] };
+        self.factories.push(js::FnDecl {
+            ident: ident.clone(),
+            declare: false,
+            function: Box::new(js::Function {
+                ctxt,
+                params,
+                body: Some(body),
+                ..Default::default()
+            }),
+        });
+        Ok(call(
+            Box::new(Expr::Ident(ident)),
+            args.into_iter().map(|i| Box::new(Expr::Ident(i)).into()).collect(),
+        ))
+    }
+
     pub(super) fn value(&mut self, value: &ReactiveValue<'a>) -> Result<Box<Expr>> {
         use ReactiveValue as V;
         Ok(match value {
@@ -108,8 +269,19 @@ impl<'a> Backend<'a, '_> {
                         Ok(match prop {
                             ObjectPropertyOrSpread::Property(p) => {
                                 let key = self.key(p.key)?;
-                                let value = Box::new(self.binding(&p.place)?);
-                                js::ObjectPatProp::KeyValue(js::KeyValuePatProp { key, value })
+                                let value = self.local(p.place.identifier)?;
+                                if matches!(&key, js::PropName::Ident(k) if k.sym == value.sym) {
+                                    js::ObjectPatProp::Assign(js::AssignPatProp {
+                                        span: SP,
+                                        key: value.into(),
+                                        value: None,
+                                    })
+                                } else {
+                                    js::ObjectPatProp::KeyValue(js::KeyValuePatProp {
+                                        key,
+                                        value: Box::new(value.into()),
+                                    })
+                                }
                             }
                             ObjectPropertyOrSpread::Spread(s) => {
                                 js::ObjectPatProp::Rest(js::RestPat {
@@ -141,11 +313,31 @@ impl<'a> Backend<'a, '_> {
                 PrimitiveValue::Undefined => reference("undefined", self.bindings.unresolved),
                 PrimitiveValue::Null => Box::new(Expr::Lit(js::Lit::Null(js::Null { span: SP }))),
                 PrimitiveValue::String(s) => {
-                    string(s.as_str().ok_or_else(|| unsupported("non-UTF-8 string"))?)
+                    Box::new(Expr::Lit(js::Lit::Str(js_string(*s).into())))
                 }
                 PrimitiveValue::Boolean(b) => Box::new(Expr::Lit(js::Lit::Bool((*b).into()))),
+                PrimitiveValue::Number(n) if n.value().is_infinite() => {
+                    let inf = reference("Infinity", self.bindings.unresolved);
+                    if n.value().is_sign_negative() {
+                        Box::new(Expr::Unary(js::UnaryExpr {
+                            span: SP,
+                            op: js::UnaryOp::Minus,
+                            arg: inf,
+                        }))
+                    } else {
+                        inf
+                    }
+                }
                 PrimitiveValue::Number(n) => number(n.value()),
-                PrimitiveValue::BigInt { .. } => return Err(unsupported("bigint")),
+                PrimitiveValue::BigInt { value, raw } => {
+                    Box::new(Expr::Lit(js::Lit::BigInt(js::BigInt {
+                        span: SP,
+                        value: Box::new(
+                            value.as_str().parse().map_err(|_| unsupported("invalid bigint"))?,
+                        ),
+                        raw: raw.map(|s| s.as_str().into()),
+                    })))
+                }
             },
             I::BinaryExpression { operator, left, right, .. } => {
                 binary(self.place(left)?, binary_op(*operator), self.place(right)?)
@@ -186,7 +378,15 @@ impl<'a> Backend<'a, '_> {
             I::MethodCall { property, args, .. } => {
                 let callee = self.place(property)?;
                 if !matches!(*callee, Expr::Member(_) | Expr::OptChain(_)) {
-                    return Err(unsupported("detached method"));
+                    let actual = match *callee {
+                        Expr::Ident(_) => "Identifier",
+                        Expr::Call(_) => "CallExpression",
+                        _ => "Expression",
+                    };
+                    return Err(react_compiler_core::diagnostics::invalid_method_call_property(
+                        actual,
+                        property.span,
+                    ));
                 }
                 call(callee, self.args(args)?)
             }
@@ -223,84 +423,41 @@ impl<'a> Backend<'a, '_> {
                                 })
                             }
                             ObjectPropertyOrSpread::Property(p) => {
-                                if matches!(p.property_type, ObjectPropertyType::Method) {
-                                    return Err(unsupported("object method"));
-                                }
                                 let key = self.key(p.key)?;
-                                let value = self.place(&p.place)?;
-                                js::PropOrSpread::Prop(Box::new(js::Prop::KeyValue(
-                                    js::KeyValueProp { key, value },
-                                )))
+                                let prop = if matches!(p.property_type, ObjectPropertyType::Method)
+                                {
+                                    let decl =
+                                        self.env.identifiers[p.place.identifier].declaration_id;
+                                    let Some(Some(Temp::Method(func))) = self.state.temp.get(&decl)
+                                    else {
+                                        return Err(unsupported("object method value"));
+                                    };
+                                    let value = self.closure(*func, false, None, Some(&key))?;
+                                    match *value {
+                                        Expr::Fn(js::FnExpr { function, .. }) => {
+                                            js::Prop::Method(js::MethodProp { key, function })
+                                        }
+                                        _ => js::Prop::KeyValue(js::KeyValueProp { key, value }),
+                                    }
+                                } else {
+                                    js::Prop::KeyValue(js::KeyValueProp {
+                                        key,
+                                        value: self.place(&p.place)?,
+                                    })
+                                };
+                                js::PropOrSpread::Prop(Box::new(prop))
                             }
                         })
                     })
                     .collect::<Result<_>>()?;
                 Box::new(Expr::Object(js::ObjectLit { span: SP, props }))
             }
-            I::FunctionExpression { lowered_func, expr_type, name, .. } => {
-                let func =
-                    codegen::nested_function(&self.env.functions[lowered_func.func], self.env)?;
-                // A closure can reference a declaration that appears later.
-                // Give these bindings their enclosing context before entering it.
-                for capture in &self.env.functions[lowered_func.func].context {
-                    let decl = self.env.identifiers[capture.identifier].declaration_id;
-                    let slot = &self.bindings.locals[decl.index()];
-                    if slot.get() == SyntaxContext::empty() {
-                        slot.set(self.scope);
-                    }
-                }
-                let ctxt = self.bindings.fresh();
-                if let Some(p) = &func.self_binding {
-                    self.set_context(p, self.bindings.fresh());
-                }
-                let mut inner = Backend {
-                    bindings: self.bindings,
-                    function: ctxt,
-                    scope: ctxt,
-                    env: self.env,
-                    state: self.state.nested(),
-                    single_use: FxHashMap::default(),
-                };
-                let Output { mut body, params, .. } = inner.function(&func, None)?;
-                self.state.finish_nested(inner.state);
-                if matches!(expr_type, FunctionExpressionType::ArrowFunctionExpression) {
-                    let body = if body.stmts.len() == 1
-                        && matches!(
-                            body.stmts.first(),
-                            Some(Stmt::Return(js::ReturnStmt { arg: Some(_), .. }))
-                        ) {
-                        let Some(Stmt::Return(js::ReturnStmt { arg: Some(arg), .. })) =
-                            body.stmts.pop()
-                        else {
-                            unreachable!()
-                        };
-                        js::ArrowFunctionBody::Expr(arg)
-                    } else {
-                        js::ArrowFunctionBody::FunctionBody(body)
-                    };
-                    Box::new(Expr::Arrow(js::ArrowExpr {
-                        ctxt,
-                        params,
-                        body: Box::new(body),
-                        is_async: func.is_async,
-                        ..Default::default()
-                    }))
-                } else {
-                    let ident = match &func.self_binding {
-                        Some(p) => Some(self.local(p.identifier)?),
-                        None => name.map(|n| id(&n, self.bindings.fresh())),
-                    };
-                    let function = js::Function {
-                        ctxt,
-                        params: params.into_iter().map(Into::into).collect(),
-                        body: Some(body),
-                        is_async: func.is_async,
-                        is_generator: func.generator,
-                        ..Default::default()
-                    };
-                    Box::new(Expr::Fn(js::FnExpr { ident, function: Box::new(function) }))
-                }
-            }
+            I::FunctionExpression { lowered_func, expr_type, name, .. } => self.closure(
+                lowered_func.func,
+                matches!(expr_type, FunctionExpressionType::ArrowFunctionExpression),
+                *name,
+                None,
+            )?,
             I::JsxExpression { tag, props, children, .. } => {
                 self.jsx(tag, props, children.as_ref().map(|v| v.as_slice()))?
             }
@@ -310,9 +467,7 @@ impl<'a> Backend<'a, '_> {
                 opening: js::JSXOpeningFragment { span: SP },
                 closing: js::JSXClosingFragment { span: SP },
             })),
-            I::JSXText { value, .. } => {
-                string(value.as_str().ok_or_else(|| unsupported("non-UTF-8 JSX"))?)
-            }
+            I::JSXText { value, .. } => Box::new(Expr::Lit(js::Lit::Str(js_string(*value).into()))),
             I::Await { value, .. } => {
                 Box::new(Expr::Await(js::AwaitExpr { span: SP, arg: self.place(value)? }))
             }
@@ -333,7 +488,7 @@ impl<'a> Backend<'a, '_> {
                         span: SP,
                         tail: index + 1 == quasis.len(),
                         raw: q.raw.as_str().into(),
-                        cooked: q.cooked.and_then(|v| v.as_str().map(Into::into)),
+                        cooked: q.cooked.map(js_string),
                     })
                     .collect();
                 let tpl = js::Tpl { span: SP, exprs, quasis };
@@ -364,7 +519,6 @@ impl<'a> Backend<'a, '_> {
                     arg: self.place(value)?,
                 }))
             }
-            I::ObjectMethod { .. } => return Err(unsupported("object method")),
             I::TypeCastExpression { .. } | I::TSEnumDeclaration { .. } => {
                 return Err(unsupported("preserved TypeScript syntax"));
             }
@@ -376,11 +530,14 @@ impl<'a> Backend<'a, '_> {
                 };
                 Box::new(Expr::MetaProp(js::MetaPropExpr { span: SP, kind }))
             }
+            I::StoreLocal { lvalue, value, .. } if lvalue.kind == InstructionKind::Reassign => {
+                assignment(self.local(lvalue.place.identifier)?.into(), self.place(value)?)
+            }
             I::StoreGlobal { name, value, .. } => {
                 assignment(self.bindings.global(name).into(), self.place(value)?)
             }
             I::PropertyDelete { object, property: key, .. } => {
-                let expr = Expr::Member(member(self.place(object)?, property(*key, true)));
+                let expr = Expr::Member(member(self.place(object)?, property(*key, false)));
                 Box::new(Expr::Unary(js::UnaryExpr {
                     span: SP,
                     op: js::UnaryOp::Delete,

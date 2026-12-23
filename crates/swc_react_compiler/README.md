@@ -43,15 +43,38 @@ bindings. Continue with downstream transforms directly and apply SWC's usual
 fixer before printing. The output owns its nodes. It does not need
 the lowering arena or an OXC parser. The adapter inserts a collision-free
 import from `react/compiler-runtime` only when a compiled root uses memo slots.
-It respects module and function opt-outs and skips async and generator roots. Unsupported roots keep their syntax,
-and their pending outlined helpers are discarded. Check `report.skipped` and
-`report.diagnostics` for bailouts.
+It merges compatible runtime imports and skips modules that already import
+the cache function. It respects opt-outs and skips async and generator roots.
+Unsupported roots keep their syntax and their pending helpers are discarded.
+Check `report.skipped` and `report.diagnostics` for bailouts.
 
-This API uses default component settings. It lacks automatic component and
-hook detection, plugin configuration, suppression comments, source maps and
-comment preservation. Use `lower_program` for TypeScript analysis. The output
-path does not preserve type annotations. FBT, object methods, some loop
-initializers and other unsupported forms can cause a component to be skipped.
+### All-functions mode
+
+For parity testing or projects explicitly using OXC's `CompilationMode::All`,
+call `compile_all` with the same arguments except the selection predicate.
+
+```rust,ignore
+let report = swc_react_compiler::compile_all(
+    &mut program, file.start_pos, source, unresolved_mark, top_level_mark,
+)?;
+```
+
+This mode considers functions at program scope, including async functions.
+It distinguishes components, hooks and other functions during lowering.
+For example, an ordinary function's second parameter must not acquire the
+semantics of a forwarded ref. Function-level opt-outs still run validation
+and discard the rewrite. Use this mode only where compiling all eligible
+functions is appropriate. It can introduce a cache hook in a utility function.
+
+Both entry points use the shared closure outlining analysis. Helpers for
+declarations stay in the original statement list, while expression roots
+append helpers at module scope. The emitter supports object methods, JSX
+including FBT, and JavaScript strings containing lone surrogates.
+
+These experimental APIs use default compiler settings. Automatic selection
+in inference mode, plugin configuration, suppression comments, source maps
+and comment preservation are outside their scope. Use `lower_program` for
+TypeScript analysis. The output path does not preserve type annotations.
 
 The [differential runners](../../tasks/frontend-poc/) compare HIR and native
 output against OXC.

@@ -2,6 +2,7 @@
 mod aggregates;
 mod codegen;
 mod compile;
+mod discovery;
 mod functions;
 mod jsx;
 mod patterns;
@@ -10,7 +11,7 @@ mod statements;
 mod syntax;
 mod typescript;
 
-pub use compile::{CompileReport, compile_components};
+pub use compile::{CompileReport, compile_all, compile_components};
 
 use oxc_allocator::Allocator;
 use oxc_diagnostics::OxcDiagnostic;
@@ -99,6 +100,7 @@ struct ModuleRoots<'a, F, S> {
     base: u32,
     visit: F,
     select: S,
+    all: bool,
 }
 
 impl<
@@ -106,13 +108,29 @@ impl<
     S: FnMut(u32) -> bool,
 > ModuleRoots<'_, F, S>
 {
+    fn direct(&mut self, init: &swc::Expr, name: Option<&str>, wrapper: bool) -> bool {
+        match init.unwrap_parens() {
+            swc::Expr::Arrow(a) => self.candidate(Root::Arrow(a), a.span.lo.0, name, wrapper),
+            swc::Expr::Fn(f) => {
+                self.candidate(Root::Expression(f), f.function.span.lo.0, name, wrapper)
+            }
+            _ => return false,
+        }
+        true
+    }
     fn root(&mut self, root: Root<'_>, start: u32) {
+        self.candidate(root, start, None, false);
+    }
+    fn candidate(&mut self, root: Root<'_>, start: u32, name: Option<&str>, wrapper: bool) {
         if !(self.select)(start - self.base) {
             return;
         }
         let (scopes, base) = (&mut self.scopes, self.base);
         let allocator = Allocator::default();
         let mut ctx = Context::new(&allocator);
+        if self.all {
+            ctx.env.fn_type = discovery::kind(root, name, wrapper);
+        }
         let hir = (|| {
             scopes.index_captures(root, base, &mut ctx).map_err(OxcDiagnostic::error)?;
             match root {
@@ -143,6 +161,58 @@ impl<
     fn visit_method_prop(&mut self, _: &swc::MethodProp) {}
     fn visit_setter_prop(&mut self, _: &swc::SetterProp) {}
     fn visit_getter_prop(&mut self, _: &swc::GetterProp) {}
+    // All-functions mode follows OXC's program-scope restriction. The
+    // explicit selector and the HIR runner keep their wider traversal.
+    fn visit_stmt(&mut self, stmt: &swc::Stmt) {
+        if self.all
+            && matches!(
+                stmt,
+                swc::Stmt::Block(_)
+                    | swc::Stmt::For(_)
+                    | swc::Stmt::ForIn(_)
+                    | swc::Stmt::ForOf(_)
+                    | swc::Stmt::While(_)
+                    | swc::Stmt::DoWhile(_)
+                    | swc::Stmt::Switch(_)
+            )
+        {
+            return;
+        }
+        stmt.visit_children_with(self);
+    }
+    fn visit_assign_expr(&mut self, expr: &swc::AssignExpr) {
+        // The all-mode discovery walk only checks the RHS for candidates.
+        if self.all {
+            expr.right.visit_with(self);
+        } else {
+            expr.visit_children_with(self);
+        }
+    }
+    fn visit_assign_pat_prop(&mut self, prop: &swc::AssignPatProp) {
+        if !self.all {
+            prop.visit_children_with(self);
+        }
+    }
+    fn visit_var_declarator(&mut self, var: &swc::VarDeclarator) {
+        if self.all
+            && let (swc::Pat::Ident(id), Some(init)) = (&var.name, &var.init)
+            && self.direct(init, Some(&id.sym), false)
+        {
+            return;
+        }
+        var.visit_children_with(self);
+    }
+    fn visit_call_expr(&mut self, call: &swc::CallExpr) {
+        if self.all && discovery::wrapper(call) {
+            for arg in &call.args {
+                if !self.direct(&arg.expr, None, true) {
+                    arg.visit_with(self);
+                }
+            }
+        } else {
+            call.visit_children_with(self);
+        }
+    }
     fn visit_arrow_expr(&mut self, a: &swc::ArrowExpr) {
         self.root(Root::Arrow(a), a.span.lo.0);
     }
@@ -178,6 +248,7 @@ pub fn lower_program(
         program,
         base,
         source,
+        false,
         |_| true,
         |offset, _, _, ctx, hir| visit(offset, ctx, hir),
     )
@@ -187,6 +258,7 @@ fn lower_selected(
     program: &swc::Program,
     base: swc_common::BytePos,
     source: &str,
+    all: bool,
     select: impl FnMut(u32) -> bool,
     visit: impl for<'a> FnMut(u32, Root<'_>, &mut SwcScopes<'_>, Context<'a>, LowerInnerResult<'a>),
 ) -> Result<(), OxcDiagnostic> {
@@ -211,6 +283,6 @@ fn lower_selected(
         return Err(OxcDiagnostic::error(error));
     }
 
-    program.visit_with(&mut ModuleRoots { scopes, base: base.0, select, visit });
+    program.visit_with(&mut ModuleRoots { scopes, base: base.0, select, visit, all });
     Ok(())
 }

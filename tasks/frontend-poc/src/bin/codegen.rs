@@ -80,11 +80,10 @@ fn check_bindings(name: &str, program: &js::Program, unresolved: Mark, top: Mark
     }
 }
 
-fn check_runtime(code: &str) {
+fn check_runtime(code: &str, checks: &str) {
     // Exercise the actual SWC printer output with one cache per component instance.
     let runtime = "data:text/javascript,let cache;export function c(n){return cache ??= Array(n).fill(Symbol.for('react.memo_cache_sentinel'))}";
     let (prefix, suffix) = code.split_once("react/compiler-runtime").unwrap();
-    let checks = include_str!("../../codegen/runtime.mjs");
     let status = std::process::Command::new("node")
         .args(["--input-type=module", "--eval", &format!("{prefix}{runtime}{suffix}\n{checks}")])
         .status()
@@ -116,16 +115,29 @@ fn corpus_bindings(dir: &Path) {
             let unresolved = Mark::new();
             let top = Mark::new();
             let mut program = js::Program::Module(module).apply(resolver(unresolved, top, false));
-            let Ok(report) = swc_react_compiler::compile_components(
-                &mut program,
+            // The explicit component API has different root discovery and
+            // async handling. Check both on the pristine resolver output.
+            let mut selected = program.clone();
+            let selected_report = swc_react_compiler::compile_components(
+                &mut selected,
                 file.start_pos,
                 &source,
                 unresolved,
                 top,
                 |_| true,
-            ) else {
-                return;
-            };
+            )
+            .unwrap();
+            if selected_report.compiled > 0 {
+                check_bindings(&path.display().to_string(), &selected, unresolved, top);
+            }
+            let report = swc_react_compiler::compile_all(
+                &mut program,
+                file.start_pos,
+                &source,
+                unresolved,
+                top,
+            )
+            .unwrap();
             if report.compiled > 0 {
                 modules += 1;
                 roots += report.compiled;
@@ -137,7 +149,7 @@ fn corpus_bindings(dir: &Path) {
         "SWC syntax contexts checked for {roots} compiled roots across {modules} of {} JS fixtures",
         paths.len()
     );
-    assert!(modules >= 1274 && roots >= 1578, "SWC binding coverage dropped");
+    assert!(modules >= 1389 && roots >= 1705, "SWC binding coverage dropped");
 }
 
 fn main() {
@@ -165,6 +177,7 @@ fn main() {
     ] {
         paths.push(corpus.join(file));
     }
+    paths.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("codegen/methods.jsx"));
     paths.sort();
     assert!(!paths.is_empty());
     let mut passed = 0;
@@ -190,14 +203,24 @@ fn main() {
                 module.body.iter().find(|i| i.is_stmt()).unwrap().clone()
             };
             let unchanged = (name == "selected").then(|| first_item(&program));
-            let report = swc_react_compiler::compile_components(
-                &mut program,
-                file.start_pos,
-                &source,
-                unresolved,
-                top_level,
-                |start| name != "selected" || start > 0,
-            )
+            let report = if name == "selected" {
+                swc_react_compiler::compile_components(
+                    &mut program,
+                    file.start_pos,
+                    &source,
+                    unresolved,
+                    top_level,
+                    |start| start > 0,
+                )
+            } else {
+                swc_react_compiler::compile_all(
+                    &mut program,
+                    file.start_pos,
+                    &source,
+                    unresolved,
+                    top_level,
+                )
+            }
             .unwrap();
             if let Some(original) = unchanged {
                 assert_eq!(first_item(&program), original);
@@ -205,12 +228,11 @@ fn main() {
             check_bindings(name, &program, unresolved, top_level);
             (report, swc_ecma_codegen::to_code(&program.apply(fixer(None))))
         });
-        let skip = matches!(name, "opt-out" | "file-opt-out" | "unsupported" | "async");
+        let skip = matches!(name, "opt-out" | "file-opt-out");
         if name == "runtime" {
-            check_runtime(&code);
-        }
-        if name == "unsupported" {
-            assert!(!report.diagnostics.is_empty());
+            check_runtime(&code, include_str!("../../codegen/runtime.mjs"));
+        } else if name == "methods" {
+            check_runtime(&code, include_str!("../../codegen/methods.mjs"));
         }
         if name == "mixed" {
             assert_eq!((report.compiled, report.skipped), (1, 1));

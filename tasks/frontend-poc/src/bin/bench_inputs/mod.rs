@@ -4,6 +4,7 @@ use swc_common::{FileName, SourceMap};
 use swc_ecma_parser::{EsSyntax, Syntax, parse_file_as_module};
 
 pub struct Input {
+    pub name: String,
     pub source: String,
     pub select_from: u32,
 }
@@ -20,7 +21,7 @@ fn components(template: &str, name: &str, skipped: Option<&str>) -> Input {
         let name = if i < skip { skipped.unwrap() } else { name };
         writeln!(source, "{prefix}{name}{i}{suffix}").unwrap();
     }
-    Input { source, select_from }
+    Input { name: name.to_owned(), source, select_from }
 }
 
 fn fixtures() -> Vec<Input> {
@@ -33,6 +34,7 @@ fn fixtures() -> Vec<Input> {
     paths
         .into_iter()
         .map(|path| Input {
+            name: path.file_name().unwrap().to_string_lossy().into_owned(),
             source: fs::read_to_string(&path).unwrap(),
             select_from: u32::from(path.file_stem().unwrap() == "selected"),
         })
@@ -48,12 +50,16 @@ fn corpus() -> Vec<Input> {
     frontend_poc::corpus::javascript_files(&dir)
         .into_iter()
         .filter_map(|path| {
-            let source = fs::read_to_string(path).unwrap();
+            let source = fs::read_to_string(&path).unwrap();
             let map = SourceMap::default();
             let file = map.new_source_file(FileName::Anon.into(), source.clone());
             let mut errors = Vec::new();
             parse_file_as_module(&file, syntax, Default::default(), None, &mut errors).ok()?;
-            errors.is_empty().then_some(Input { source, select_from: 0 })
+            errors.is_empty().then_some(Input {
+                name: path.strip_prefix(&dir).unwrap().display().to_string(),
+                source,
+                select_from: 0,
+            })
         })
         .collect()
 }
