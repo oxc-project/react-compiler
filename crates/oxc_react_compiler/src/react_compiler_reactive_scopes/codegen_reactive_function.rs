@@ -4598,7 +4598,8 @@ fn ox_codegen_primitive_value<'a>(
                         ast,
                     )
                 }
-            } else if f < 0.0 {
+            } else if f.is_sign_negative() {
+                // Emit negative zero explicitly so its sign is preserved.
                 oxc_ast::ast::Expression::new_unary_expression(
                     span,
                     oxc::UnaryOperator::UnaryNegation,
