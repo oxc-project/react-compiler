@@ -12,8 +12,8 @@ use oxc_index::IndexSlice;
 use crate::react_compiler_hir::{
     ArrayElement, ArrayPatternElement, BasicBlock, BlockId, FunctionId, HirFunction, IdentifierId,
     Instruction, InstructionValue, JsxAttribute, JsxTag, ManualMemoDependencyRoot,
-    ObjectPropertyKey, ObjectPropertyOrSpread, Pattern, Place, PlaceOrSpread, ScopeId, Terminal,
-    environment::Environment,
+    ObjectPropertyKey, ObjectPropertyOrSpread, Pattern, Place, PlaceOrSpread, ReturnVariant,
+    ScopeId, Terminal, environment::Environment,
 };
 
 // =============================================================================
@@ -761,6 +761,18 @@ pub fn terminal_fallthrough(terminal: &Terminal) -> Option<BlockId> {
         | Terminal::Scope { fallthrough, .. }
         | Terminal::PrunedScope { fallthrough, .. } => Some(*fallthrough),
     }
+}
+
+/// Equivalent to TS `hasNonVoidReturn`.
+pub fn has_non_void_return(func: &HirFunction) -> bool {
+    for (_block_id, block) in &func.body.blocks {
+        if let Terminal::Return { return_variant, .. } = &block.terminal
+            && matches!(return_variant, ReturnVariant::Explicit | ReturnVariant::Implicit)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 // =============================================================================

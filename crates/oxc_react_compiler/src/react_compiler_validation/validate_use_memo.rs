@@ -8,11 +8,11 @@ use crate::{
     diagnostics,
     react_compiler_hir::{
         FunctionId, HirFunction, Identifier, IdentifierId, InstructionValue, ParamPattern, Place,
-        PlaceOrSpread, PropertyLiteral, ReturnVariant, Terminal,
+        PlaceOrSpread, PropertyLiteral,
         environment::Environment,
         visitors::{
             IdentifierIdList, each_instruction_value_operand_with_functions,
-            each_terminal_operand_ids,
+            each_terminal_operand_ids, has_non_void_return,
         },
     },
 };
@@ -230,17 +230,6 @@ fn validate_no_context_variable_assignment(
             }
         }
     }
-}
-
-fn has_non_void_return(func: &HirFunction) -> bool {
-    for (_block_id, block) in &func.body.blocks {
-        if let Terminal::Return { return_variant, .. } = &block.terminal
-            && matches!(return_variant, ReturnVariant::Explicit | ReturnVariant::Implicit)
-        {
-            return true;
-        }
-    }
-    false
 }
 
 /// Collect all operand IdentifierIds from an InstructionValue.

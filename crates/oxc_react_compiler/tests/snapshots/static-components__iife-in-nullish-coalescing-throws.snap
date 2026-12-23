@@ -1,0 +1,16 @@
+---
+source: crates/oxc_react_compiler/tests/snapshot.rs
+input_file: crates/oxc_react_compiler/fixtures/static-components/iife-in-nullish-coalescing-throws.js
+---
+// @loggerTestOnly @validateStaticComponents @outputMode:"lint"
+import { StaticText1, StaticText2 } from "shared-runtime";
+const COMPONENTS = {
+	first: StaticText1,
+	second: StaticText2
+};
+function Example({ type }) {
+	const Component = COMPONENTS[type] ?? (() => {
+		throw new Error(`Unknown type: ${type}`);
+	})();
+	return <Component />;
+}

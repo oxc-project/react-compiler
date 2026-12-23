@@ -19,7 +19,8 @@ use oxc_span::Span;
 use crate::{
     diagnostics,
     react_compiler_hir::{
-        FunctionId, HirFunction, IdentifierId, Instruction, InstructionValue, JsxTag, Phi, Terminal,
+        FunctionId, HirFunction, IdentifierId, Instruction, InstructionValue, JsxTag, Phi,
+        Terminal, visitors::has_non_void_return,
     },
 };
 
@@ -52,6 +53,7 @@ pub fn validate_static_components<'a>(
     let mut error = Diagnostics::new();
     let mut known_dynamic_components: FxHashMap<IdentifierId, Option<Span>> = FxHashMap::default();
     let mut memo_callbacks = FxHashMap::default();
+    let mut function_expressions: FxHashMap<IdentifierId, FunctionId> = FxHashMap::default();
     let mut worklist: SmallVec<[_; 1]> = smallvec::smallvec![(steps(func), None)];
 
     while let Some((steps_iter, call_result)) = worklist.last_mut() {
@@ -85,6 +87,7 @@ pub fn validate_static_components<'a>(
             InstructionValue::FunctionExpression { lowered_func, span, .. } => {
                 let callback = &functions[lowered_func.func];
                 let location = callback.diagnostic_span().or(*span);
+                function_expressions.insert(lvalue_id, lowered_func.func);
                 known_dynamic_components.insert(lvalue_id, location);
                 if callback.is_memo_callback {
                     memo_callbacks.insert(lvalue_id, callback);
@@ -107,7 +110,18 @@ pub fn validate_static_components<'a>(
                     };
                     worklist.push((steps(callback), result));
                 } else {
-                    known_dynamic_components.insert(lvalue_id, callee.span.or(*span));
+                    // An IIFE with no non-void return only throws or returns `undefined`, and
+                    // neither is a component, e.g. `value ?? (() => { throw new Error(); })()`.
+                    let returns_no_component =
+                        function_expressions.get(&callee.identifier).is_some_and(|&id| {
+                            let callee_func = &functions[id];
+                            !callee_func.is_async
+                                && !callee_func.generator
+                                && !has_non_void_return(callee_func)
+                        });
+                    if !returns_no_component {
+                        known_dynamic_components.insert(lvalue_id, callee.span.or(*span));
+                    }
                 }
             }
             InstructionValue::NewExpression { callee, span, .. } => {
