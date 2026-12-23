@@ -10,8 +10,9 @@ use react_compiler_core::codegen::{self, Emitter, LvalueRef, State, codegen_labe
 use react_compiler_core::react_compiler_hir::{environment::Environment, *};
 use react_compiler_core::react_compiler_reactive_scopes::visitors::ReactiveFunctionVisitor;
 use rustc_hash::FxHashMap;
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 use swc_common::DUMMY_SP as SP;
+use swc_common::{Mark, SyntaxContext};
 use swc_ecma_ast::{self as js, BinaryOp, Expr, Pat, Stmt, VarDeclKind};
 
 type Result<T> = std::result::Result<T, OxcDiagnostic>;
@@ -19,12 +20,12 @@ fn unsupported(feature: &str) -> OxcDiagnostic {
     OxcDiagnostic::error(format!("Unsupported SWC code generation for {feature}"))
 }
 
-fn id(name: &str) -> js::Ident {
-    js::Ident::new_no_ctxt(name.into(), SP)
+fn id(name: &str, ctxt: SyntaxContext) -> js::Ident {
+    js::Ident::new(name.into(), SP, ctxt)
 }
 
-fn reference(name: &str) -> Box<Expr> {
-    Box::new(Expr::Ident(id(name)))
+fn reference(name: &str, ctxt: SyntaxContext) -> Box<Expr> {
+    Box::new(Expr::Ident(id(name, ctxt)))
 }
 
 fn string(value: &str) -> Box<Expr> {
@@ -63,8 +64,8 @@ fn property(key: PropertyLiteral<'_>, computed_key: bool) -> js::MemberProp {
     }
 }
 
-fn slot(cache: Ident<'_>, index: u32) -> js::MemberExpr {
-    member(reference(&cache), js::MemberProp::Computed(computed(number(f64::from(index)))))
+fn slot(cache: Ident<'_>, index: u32, ctxt: SyntaxContext) -> js::MemberExpr {
+    member(reference(&cache, ctxt), js::MemberProp::Computed(computed(number(f64::from(index)))))
 }
 
 fn assignment(left: js::AssignTarget, right: Box<Expr>) -> Box<Expr> {
@@ -84,8 +85,81 @@ fn declaration(kind: VarDeclKind, name: Pat, init: Option<Box<Expr>>) -> Box<js:
     Box::new(js::VarDecl { kind, decls: vec![decl], ..Default::default() })
 }
 
-fn block(stmts: Vec<Stmt>) -> js::BlockStmt {
-    js::BlockStmt { stmts, ..Default::default() }
+/// SSA versions of a binding share a declaration ID. Keeping the context
+/// here also connects reads in nested functions to their outer declaration.
+pub(super) struct Bindings<'e> {
+    top: SyntaxContext,
+    unresolved: SyntaxContext,
+    external: &'e FxHashMap<swc_atoms::Atom, SyntaxContext>,
+    locals: Vec<Cell<SyntaxContext>>,
+}
+
+impl<'e> Bindings<'e> {
+    pub(super) fn new(
+        env: &Environment<'_>,
+        top: SyntaxContext,
+        unresolved: SyntaxContext,
+        external: &'e FxHashMap<swc_atoms::Atom, SyntaxContext>,
+    ) -> Self {
+        Self {
+            top,
+            unresolved,
+            external,
+            locals: vec![Cell::new(SyntaxContext::empty()); env.identifiers.len()],
+        }
+    }
+
+    fn fresh(&self) -> SyntaxContext {
+        SyntaxContext::empty().apply_mark(Mark::fresh(self.top.outer()))
+    }
+
+    pub(super) fn outlined<'a>(
+        &self,
+        hir: &HirFunction<'a>,
+        env: &mut Environment<'a>,
+        runtime: &str,
+    ) -> Result<js::FnDecl> {
+        use react_compiler_core::react_compiler_reactive_scopes::rename_variables;
+
+        let mut func = codegen::nested_function(hir, env)?;
+        let identifiers = rename_variables(&mut func, env);
+        let name = func.id.ok_or_else(|| OxcDiagnostic::error("Missing outlined function name"))?;
+        let ctxt = self.fresh();
+        let inner = generate(&func, env, identifiers, runtime, self, ctxt, None)?;
+        if inner.slots != 0 {
+            return Err(unsupported("outlined memo cache"));
+        }
+        Ok(js::FnDecl {
+            ident: id(&name, self.top),
+            declare: false,
+            function: Box::new(js::Function {
+                ctxt,
+                params: inner.params.into_iter().map(Into::into).collect(),
+                body: Some(inner.body),
+                is_async: func.is_async,
+                is_generator: func.generator,
+                ..Default::default()
+            }),
+        })
+    }
+
+    fn global(&self, name: &str) -> js::Ident {
+        let sym = swc_atoms::Atom::from(name);
+        let ctxt = self.external.get(&sym).copied().unwrap_or(self.unresolved);
+        js::Ident::new(sym, SP, ctxt)
+    }
+}
+
+#[derive(Default)]
+struct Body(js::BlockStmt);
+
+impl codegen::Statements<Stmt> for Body {
+    fn emit(&mut self, stmt: Stmt) {
+        self.0.stmts.push(stmt)
+    }
+    fn append(&mut self, other: Self) {
+        self.0.stmts.extend(other.0.stmts)
+    }
 }
 
 #[derive(Clone)]
@@ -97,6 +171,9 @@ enum Temp {
 struct Backend<'a, 'e> {
     env: &'e Environment<'a>,
     state: State<'a, Temp>,
+    bindings: &'e Bindings<'e>,
+    function: SyntaxContext,
+    scope: SyntaxContext,
     single_use: FxHashMap<DeclarationId, bool>,
 }
 
@@ -129,13 +206,79 @@ pub(super) fn generate<'a>(
     env: &Environment<'a>,
     names: IdentHashSet<'a>,
     runtime: &str,
+    bindings: &Bindings<'_>,
+    function: SyntaxContext,
+    private: Option<SyntaxContext>,
 ) -> Result<Output> {
-    let mut cx =
-        Backend { env, state: State::new(env.allocator, names), single_use: FxHashMap::default() };
+    let mut cx = Backend {
+        env,
+        state: State::new(env.allocator, names),
+        bindings,
+        function,
+        scope: function,
+        single_use: FxHashMap::default(),
+    };
+    if let (Some(p), Some(ctxt)) = (&func.self_binding, private) {
+        cx.set_context(p, ctxt);
+    }
     cx.function(func, Some(runtime))
 }
 
 impl<'a> Backend<'a, '_> {
+    fn set_context(&self, p: &Place, ctxt: SyntaxContext) {
+        let decl = self.env.identifiers[p.identifier].declaration_id;
+        self.bindings.locals[decl.index()].set(ctxt);
+    }
+
+    fn local(&self, identifier: IdentifierId) -> Result<js::Ident> {
+        let name = self.state.name(self.env, identifier)?;
+        let (_, ctxt) = self.resolve(Some(identifier), name);
+        Ok(id(&name, ctxt))
+    }
+
+    // Reads of hoisted functions may occur in a child block before the
+    // declaration. Pruned scopes emit inline into this lexical scope.
+    fn hoist_functions(&self, body: &ReactiveBlock<'a>) {
+        let mut pending = Vec::new();
+        let mut current = Some(body);
+        while let Some(block) = current {
+            for stmt in block {
+                match stmt {
+                    ReactiveStatement::PrunedScope(inner) => pending.push(&inner.instructions),
+                    ReactiveStatement::Terminal(term)
+                        if term.label.as_ref().is_none_or(|l| l.implicit) =>
+                    {
+                        if let ReactiveTerminal::Label { block, .. } = &term.terminal {
+                            pending.push(block);
+                        }
+                    }
+                    ReactiveStatement::Instruction(instr) => {
+                        if let ReactiveValue::Instruction(
+                            InstructionValue::StoreLocal { lvalue, .. }
+                            | InstructionValue::StoreContext { lvalue, .. },
+                        ) = &instr.value
+                            && lvalue.kind == InstructionKind::Function
+                        {
+                            self.set_context(&lvalue.place, self.scope);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            current = pending.pop();
+        }
+    }
+
+    fn scoped(&mut self, body: &ReactiveBlock<'a>) -> Result<js::BlockStmt> {
+        let outer = self.scope;
+        self.scope = self.bindings.fresh();
+        self.hoist_functions(body);
+        let mut result = codegen::block(self, body)?.0;
+        result.ctxt = self.scope;
+        self.scope = outer;
+        Ok(result)
+    }
+
     fn for_binding(&mut self, value: &ReactiveValue<'a>) -> Result<js::ForHead> {
         let (pat, kind) = match value {
             ReactiveValue::Instruction(InstructionValue::StoreLocal { lvalue, .. }) => {
@@ -172,7 +315,7 @@ impl<'a> Backend<'a, '_> {
         }
         self.state.hoist_sequence_declarations(self.env, instructions, true);
         let mut decl: Option<Box<js::VarDecl>> = None;
-        for stmt in codegen::sequence(self, instructions, true)? {
+        for stmt in codegen::sequence(self, instructions, true)?.0.stmts {
             let Stmt::Decl(js::Decl::Var(mut next)) = stmt else {
                 return Err(unsupported("complex for initializer"));
             };
@@ -189,7 +332,7 @@ impl<'a> Backend<'a, '_> {
     }
 
     fn binding(&self, p: &Place) -> Result<Pat> {
-        Ok(id(&self.state.name(self.env, p.identifier)?).into())
+        Ok(self.local(p.identifier)?.into())
     }
 
     fn function(&mut self, func: &ReactiveFunction<'a>, runtime: Option<&str>) -> Result<Output> {
@@ -202,7 +345,8 @@ impl<'a> Backend<'a, '_> {
                 ParamPattern::Spread(s) => rest(self.binding(&s.place)?),
             });
         }
-        let mut body = codegen::block(self, &func.body)?;
+        self.hoist_functions(&func.body);
+        let mut body = codegen::block(self, &func.body)?.0.stmts;
         if matches!(body.last(), Some(Stmt::Return(js::ReturnStmt { arg: None, .. }))) {
             body.pop();
         }
@@ -218,12 +362,12 @@ impl<'a> Backend<'a, '_> {
             let cache = self.state.cache_name();
             prefix.push(self.constant(
                 None,
-                cache,
-                call(reference(runtime), vec![number(f64::from(slots)).into()]),
+                (cache, self.function),
+                call(reference(runtime, self.bindings.top), vec![number(f64::from(slots)).into()]),
             ));
         }
         for name in &self.state.hoisted {
-            prefix.push(variable(VarDeclKind::Let, id(name).into(), None));
+            prefix.push(variable(VarDeclKind::Let, id(name, self.function).into(), None));
         }
         body.splice(..0, prefix);
         Ok(Output { params, body: js::FunctionBody { span: SP, stmts: body }, slots })
@@ -238,7 +382,7 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
     type Expr = Box<Expr>;
     type Value = Box<Expr>;
     type Stmt = Stmt;
-    type Body = Vec<Stmt>;
+    type Body = Body;
     type Temp = Temp;
     fn temporary(&self, value: Self::Value) -> Self::Temp {
         Temp::Expression(value.into())
@@ -264,16 +408,38 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
         &mut self.state
     }
 
-    fn statements(&self) -> Vec<Stmt> {
-        vec![]
+    fn statements(&self) -> Body {
+        Body::default()
     }
 
-    fn identifier(&self, name: Ident<'a>) -> Box<Expr> {
-        reference(&name)
+    type Binding = (Ident<'a>, SyntaxContext);
+    fn resolve(&self, identifier: Option<IdentifierId>, name: Ident<'a>) -> Self::Binding {
+        let Some(identifier) = identifier else { return (name, self.scope) };
+        let decl = self.env.identifiers[identifier].declaration_id;
+        let slot = &self.bindings.locals[decl.index()];
+        if slot.get() == SyntaxContext::empty() {
+            slot.set(if self.state.hoisted_names.contains_key(&decl) {
+                self.function
+            } else {
+                self.scope
+            });
+        }
+        (name, slot.get())
+    }
+
+    fn computation(&mut self, body: &ReactiveBlock<'a>) -> Result<Body> {
+        self.scoped(body).map(Body)
+    }
+
+    fn identifier(&self, (name, ctxt): Self::Binding) -> Box<Expr> {
+        reference(&name, ctxt)
     }
 
     fn symbol_for(&self, symbol: &'static str) -> Box<Expr> {
-        let callee = Expr::Member(member(reference("Symbol"), js::MemberProp::Ident("for".into())));
+        let callee = Expr::Member(member(
+            reference("Symbol", self.bindings.unresolved),
+            js::MemberProp::Ident("for".into()),
+        ));
         call(Box::new(callee), vec![string(symbol).into()])
     }
 
@@ -286,27 +452,32 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
     }
 
     fn cache_read(&self, cache: Ident<'a>, index: u32) -> Box<Expr> {
-        Box::new(Expr::Member(slot(cache, index)))
+        Box::new(Expr::Member(slot(cache, index, self.function)))
     }
 
     fn cache_write(&self, cache: Ident<'a>, index: u32, value: Box<Expr>) -> Stmt {
-        statement(assignment(slot(cache, index).into(), value))
+        statement(assignment(slot(cache, index, self.function).into(), value))
     }
 
-    fn assign(&self, _: Option<Span>, name: Ident<'a>, value: Box<Expr>) -> Stmt {
-        statement(assignment(id(&name).into(), value))
+    fn assign(&self, _: Option<Span>, (name, ctxt): Self::Binding, value: Box<Expr>) -> Stmt {
+        statement(assignment(id(&name, ctxt).into(), value))
     }
 
-    fn declare_output(&self, _: IdentifierId, name: Ident<'a>) -> Stmt {
-        variable(VarDeclKind::Let, id(&name).into(), None)
+    fn declare_output(&self, _: IdentifierId, (name, ctxt): Self::Binding) -> Stmt {
+        variable(VarDeclKind::Let, id(&name, ctxt).into(), None)
     }
 
-    fn constant(&self, _: Option<Span>, name: Ident<'a>, value: Box<Expr>) -> Stmt {
-        variable(VarDeclKind::Const, id(&name).into(), Some(value))
+    fn constant(&self, _: Option<Span>, (name, ctxt): Self::Binding, value: Box<Expr>) -> Stmt {
+        variable(VarDeclKind::Const, id(&name, ctxt).into(), Some(value))
     }
 
-    fn branch(&self, test: Box<Expr>, yes: Vec<Stmt>, no: Option<Vec<Stmt>>) -> Stmt {
-        let wrap = |body| Box::new(Stmt::Block(block(body)));
+    fn branch(&self, test: Box<Expr>, yes: Body, no: Option<Body>) -> Stmt {
+        let wrap = |Body(mut block): Body| {
+            if block.ctxt == SyntaxContext::empty() {
+                block.ctxt = self.bindings.fresh();
+            }
+            Box::new(Stmt::Block(block))
+        };
         Stmt::If(js::IfStmt { span: SP, test, cons: wrap(yes), alt: no.map(wrap) })
     }
 
@@ -315,7 +486,7 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
     }
 
     fn dependency(&self, dep: &ReactiveScopeDependency<'a>) -> Result<Box<Expr>> {
-        let mut expr = self.identifier(self.state.name(self.env, dep.identifier)?);
+        let mut expr = Box::new(Expr::Ident(self.local(dep.identifier)?));
         let mut chain = false;
         for step in &dep.path {
             let m = member(expr, property(step.property, step.computed));
@@ -345,7 +516,7 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
                 Temp::Text(text) => string(text),
             });
         }
-        Ok(self.identifier(self.state.name(self.env, p.identifier)?))
+        Ok(Box::new(Expr::Ident(self.local(p.identifier)?)))
     }
 
     fn instruction(&mut self, instr: &ReactiveInstruction<'a>) -> Result<Option<Stmt>> {
@@ -399,12 +570,12 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
         }))
     }
 
-    fn terminal(
-        &mut self,
-        body: &mut Vec<Stmt>,
-        term: &ReactiveTerminalStatement<'a>,
-    ) -> Result<()> {
+    fn terminal(&mut self, body: &mut Body, term: &ReactiveTerminalStatement<'a>) -> Result<()> {
         use ReactiveTerminal as T;
+        let outer = self.scope;
+        if matches!(term.terminal, T::For { .. } | T::ForIn { .. } | T::ForOf { .. }) {
+            self.scope = self.bindings.fresh();
+        }
         let mut stmt = match &term.terminal {
             T::Return { value, .. } => {
                 let arg = self.place(value)?;
@@ -419,14 +590,21 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
             }
             T::If { test, consequent, alternate, .. } => {
                 let test = self.place(test)?;
-                let yes = codegen::block(self, consequent)?;
-                let no = alternate.as_ref().map(|a| codegen::block(self, a)).transpose()?;
-                self.branch(test, yes, no.filter(|body| !body.is_empty()))
+                let yes = Body(self.scoped(consequent)?);
+                let no = alternate.as_ref().map(|a| self.scoped(a).map(Body)).transpose()?;
+                self.branch(test, yes, no.filter(|body| !body.0.stmts.is_empty()))
             }
-            T::Label { block: inner, .. } => Stmt::Block(block(codegen::block(self, inner)?)),
+            T::Label { block: inner, .. } => {
+                if term.label.as_ref().is_none_or(|label| label.implicit) {
+                    // This block is flattened, so declarations belong to the parent.
+                    body.0.stmts.extend(codegen::block(self, inner)?.0.stmts);
+                    return Ok(());
+                }
+                Stmt::Block(self.scoped(inner)?)
+            }
             T::While { test, loop_block, .. } | T::DoWhile { test, loop_block, .. } => {
                 let test = self.value(test)?;
-                let body = Box::new(Stmt::Block(block(codegen::block(self, loop_block)?)));
+                let body = Box::new(Stmt::Block(self.scoped(loop_block)?));
                 if matches!(term.terminal, T::While { .. }) {
                     Stmt::While(js::WhileStmt { span: SP, test, body })
                 } else {
@@ -437,7 +615,9 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
                 let label = match target_kind {
                     ReactiveTerminalTargetKind::Implicit => return Ok(()),
                     ReactiveTerminalTargetKind::Unlabeled => None,
-                    ReactiveTerminalTargetKind::Labeled => Some(id(&codegen_label(*target))),
+                    ReactiveTerminalTargetKind::Labeled => {
+                        Some(id(&codegen_label(*target), SyntaxContext::empty()))
+                    }
                 };
                 if matches!(term.terminal, T::Break { .. }) {
                     Stmt::Break(js::BreakStmt { span: SP, label })
@@ -454,29 +634,35 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
                         let cons = case
                             .block
                             .as_ref()
-                            .map(|b| codegen::block(self, b))
+                            .map(|b| self.scoped(b))
                             .transpose()?
                             .unwrap_or_default();
                         // Each case has its own temporary bindings. Empty cases fall through.
                         let cons =
-                            if cons.is_empty() { cons } else { vec![Stmt::Block(block(cons))] };
+                            if cons.stmts.is_empty() { vec![] } else { vec![Stmt::Block(cons)] };
                         Ok(js::SwitchCase { span: SP, test, cons })
                     })
                     .collect::<Result<_>>()?;
                 Stmt::Switch(js::SwitchStmt {
-                    body_ctxt: Default::default(),
+                    body_ctxt: self.bindings.fresh(),
                     span: SP,
                     discriminant,
                     cases,
                 })
             }
             T::Try { block: b, handler_binding, handler, .. } => {
+                let body = self.scoped(b)?;
+                self.scope = self.bindings.fresh();
+                self.hoist_functions(handler);
                 let param = handler_binding.as_ref().map(|p| self.binding(p)).transpose()?;
-                let body = block(codegen::block(self, b)?);
                 let catch = js::CatchClause {
                     span: SP,
                     param,
-                    body: block(codegen::block(self, handler)?),
+                    body: js::BlockStmt {
+                        span: SP,
+                        ctxt: self.scope,
+                        stmts: codegen::block(self, handler)?.0.stmts,
+                    },
                 };
                 Stmt::Try(Box::new(js::TryStmt {
                     span: SP,
@@ -489,7 +675,7 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
                 let init = self.for_init(init)?;
                 let test = Some(self.value(test)?);
                 let update = update.as_ref().map(|u| self.value(u)).transpose()?;
-                let body = Box::new(Stmt::Block(block(codegen::block(self, loop_block)?)));
+                let body = Box::new(Stmt::Block(self.scoped(loop_block)?));
                 Stmt::For(js::ForStmt { span: SP, init, test, update, body })
             }
             T::ForIn { init, loop_block, .. } => {
@@ -501,7 +687,7 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
                 };
                 let left = self.for_binding(&item.value)?;
                 let right = self.value(&collection.value)?;
-                let body = Box::new(Stmt::Block(block(codegen::block(self, loop_block)?)));
+                let body = Box::new(Stmt::Block(self.scoped(loop_block)?));
                 Stmt::ForIn(js::ForInStmt { span: SP, left, right, body })
             }
             T::ForOf { init, test, loop_block, .. } => {
@@ -528,21 +714,19 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
                 };
                 let left = self.for_binding(&item.value)?;
                 let right = self.place(collection)?;
-                let body = Box::new(Stmt::Block(block(codegen::block(self, loop_block)?)));
+                let body = Box::new(Stmt::Block(self.scoped(loop_block)?));
                 Stmt::ForOf(js::ForOfStmt { span: SP, is_await: false, left, right, body })
             }
         };
+        self.scope = outer;
         if let Some(label) = term.label.as_ref().filter(|l| !l.implicit) {
             stmt = Stmt::Labeled(js::LabeledStmt {
                 span: SP,
-                label: id(&codegen_label(label.id)),
+                label: id(&codegen_label(label.id), SyntaxContext::empty()),
                 body: Box::new(stmt),
             });
-        } else if let Stmt::Block(b) = stmt {
-            body.extend(b.stmts);
-            return Ok(());
         }
-        body.push(stmt);
+        body.0.stmts.push(stmt);
         Ok(())
     }
 }

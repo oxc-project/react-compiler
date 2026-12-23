@@ -60,13 +60,23 @@ impl Backend<'_, '_> {
         children: Option<&[Place]>,
     ) -> Result<Box<Expr>> {
         let name = match element {
-            JsxTag::Place(p) => tag(*self.place(p)?)?,
+            JsxTag::Place(p) => {
+                let mut name = tag(*self.place(p)?)?;
+                // After inlining, SWC resolves a lowercase standalone JSX
+                // name as an intrinsic. Member expression bases stay lexical.
+                if let js::JSXElementName::Ident(i) = &mut name
+                    && i.sym.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                {
+                    i.ctxt = self.bindings.unresolved;
+                }
+                name
+            }
             JsxTag::Builtin(t) => {
                 if matches!(t.name.as_str(), "fbt" | "fbs") {
                     return Err(unsupported("FBT"));
                 }
                 namespace(&t.name).map_or_else(
-                    || js::JSXElementName::Ident(id(&t.name)),
+                    || js::JSXElementName::Ident(id(&t.name, self.bindings.unresolved)),
                     js::JSXElementName::JSXNamespacedName,
                 )
             }

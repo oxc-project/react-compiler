@@ -101,8 +101,10 @@ struct ModuleRoots<'a, F, S> {
     select: S,
 }
 
-impl<F: for<'a> FnMut(u32, Context<'a>, LowerInnerResult<'a>), S: FnMut(u32) -> bool>
-    ModuleRoots<'_, F, S>
+impl<
+    F: for<'a> FnMut(u32, Root<'_>, &mut SwcScopes<'_>, Context<'a>, LowerInnerResult<'a>),
+    S: FnMut(u32) -> bool,
+> ModuleRoots<'_, F, S>
 {
     fn root(&mut self, root: Root<'_>, start: u32) {
         if !(self.select)(start - self.base) {
@@ -124,15 +126,17 @@ impl<F: for<'a> FnMut(u32, Context<'a>, LowerInnerResult<'a>), S: FnMut(u32) -> 
                 ),
             }
         })();
+        (self.visit)(start - base, root, scopes, ctx, hir);
         scopes.clear_function();
-        (self.visit)(start - base, ctx, hir);
     }
 }
 
 // A top-level statement can contain a root in its condition, initializer
 // or body. Stop at each function, including callbacks and IIFEs.
-impl<F: for<'a> FnMut(u32, Context<'a>, LowerInnerResult<'a>), S: FnMut(u32) -> bool> Visit
-    for ModuleRoots<'_, F, S>
+impl<
+    F: for<'a> FnMut(u32, Root<'_>, &mut SwcScopes<'_>, Context<'a>, LowerInnerResult<'a>),
+    S: FnMut(u32) -> bool,
+> Visit for ModuleRoots<'_, F, S>
 {
     fn visit_class(&mut self, _: &swc::Class) {}
     fn visit_ts_module_decl(&mut self, _: &swc::TsModuleDecl) {}
@@ -168,9 +172,15 @@ pub fn lower_program(
     program: &swc::Program,
     base: swc_common::BytePos,
     source: &str,
-    visit: impl for<'a> FnMut(u32, Context<'a>, LowerInnerResult<'a>),
+    mut visit: impl for<'a> FnMut(u32, Context<'a>, LowerInnerResult<'a>),
 ) -> Result<(), OxcDiagnostic> {
-    lower_selected(program, base, source, |_| true, visit)
+    lower_selected(
+        program,
+        base,
+        source,
+        |_| true,
+        |offset, _, _, ctx, hir| visit(offset, ctx, hir),
+    )
 }
 
 fn lower_selected(
@@ -178,7 +188,7 @@ fn lower_selected(
     base: swc_common::BytePos,
     source: &str,
     select: impl FnMut(u32) -> bool,
-    visit: impl for<'a> FnMut(u32, Context<'a>, LowerInnerResult<'a>),
+    visit: impl for<'a> FnMut(u32, Root<'_>, &mut SwcScopes<'_>, Context<'a>, LowerInnerResult<'a>),
 ) -> Result<(), OxcDiagnostic> {
     use swc::{ModuleDecl as M, ModuleItem};
     let mut scopes = SwcScopes::new(source);

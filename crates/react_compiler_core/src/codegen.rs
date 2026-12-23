@@ -256,7 +256,14 @@ pub trait Emitter<'a>: Sized {
         value: Option<Self::Expr>,
     ) -> Result<Option<Self::Stmt>, OxcDiagnostic>;
     fn dependency(&self, dep: &ReactiveScopeDependency<'a>) -> Result<Self::Expr, OxcDiagnostic>;
-    fn identifier(&self, name: Ident<'a>) -> Self::Expr;
+    /// Carry the backend's binding identity through both arms of a cache check.
+    /// Compiler-created snapshots have no HIR identifier.
+    type Binding: Copy;
+    fn resolve(&self, id: Option<IdentifierId>, name: Ident<'a>) -> Self::Binding;
+    fn computation(&mut self, body: &ReactiveBlock<'a>) -> Result<Self::Body, OxcDiagnostic> {
+        block(self, body)
+    }
+    fn identifier(&self, name: Self::Binding) -> Self::Expr;
     fn symbol_for(&self, symbol: &'static str) -> Self::Expr;
     fn compare(&self, left: Self::Expr, equal: bool, right: Self::Expr) -> Self::Expr;
     fn or(&self, left: Self::Expr, right: Self::Expr) -> Self::Expr;
@@ -265,14 +272,14 @@ pub trait Emitter<'a>: Sized {
     fn assign(
         &self,
         span: Option<oxc_span::Span>,
-        name: Ident<'a>,
+        name: Self::Binding,
         value: Self::Expr,
     ) -> Self::Stmt;
-    fn declare_output(&self, id: IdentifierId, name: Ident<'a>) -> Self::Stmt;
+    fn declare_output(&self, id: IdentifierId, name: Self::Binding) -> Self::Stmt;
     fn constant(
         &self,
         span: Option<oxc_span::Span>,
-        name: Ident<'a>,
+        name: Self::Binding,
         value: Self::Expr,
     ) -> Self::Stmt;
     fn branch(&self, test: Self::Expr, yes: Self::Body, no: Option<Self::Body>) -> Self::Stmt;
@@ -435,6 +442,7 @@ fn emit_scope<'a, E: Emitter<'a>>(
             env.identifiers[id].declaration_id == env.identifiers[dep.identifier].declaration_id
         }) {
             let name = cx.state_mut().fresh_temp_name(false);
+            let name = cx.resolve(None, name);
             statements.emit(cx.constant(None, name, expr));
             (cx.identifier(name), cx.identifier(name))
         } else {
@@ -448,7 +456,7 @@ fn emit_scope<'a, E: Emitter<'a>>(
         stores.emit(cx.cache_write(cache, index, value));
     }
     for id in decls {
-        let name = cx.state().name(cx.env(), id)?;
+        let name = cx.resolve(Some(id), cx.state().name(cx.env(), id)?);
         let declaration = cx.env().identifiers[id].declaration_id;
         let index = cx.state_mut().alloc_cache_index();
         if cx.state_mut().declarations.insert(declaration) {
@@ -458,7 +466,7 @@ fn emit_scope<'a, E: Emitter<'a>>(
     }
     for i in 0..num_reassignments {
         let id = cx.env().scopes[scope_id].reassignments[i];
-        let name = cx.state().name(cx.env(), id)?;
+        let name = cx.resolve(Some(id), cx.state().name(cx.env(), id)?);
         outputs.push((name, cx.state_mut().alloc_cache_index()));
     }
     let test = match changed {
@@ -470,7 +478,7 @@ fn emit_scope<'a, E: Emitter<'a>>(
             cx.compare(cx.cache_read(cache, index), true, cx.symbol_for(MEMO_CACHE_SENTINEL))
         }
     };
-    let mut computation = block(cx, body)?;
+    let mut computation = cx.computation(body)?;
     for (name, index) in outputs {
         stores.emit(cx.cache_write(cache, index, cx.identifier(name)));
         loads.emit(cx.assign(None, name, cx.cache_read(cache, index)));
@@ -487,6 +495,7 @@ fn emit_scope<'a, E: Emitter<'a>>(
                 ),
             );
         };
+        let name = cx.resolve(Some(early.value), name);
         let test = cx.compare(cx.identifier(name), false, cx.symbol_for(EARLY_RETURN_SENTINEL));
         let mut yes = cx.statements();
         yes.emit(cx.return_value(cx.identifier(name)));
@@ -563,7 +572,7 @@ pub fn emit_value<'a, E: Emitter<'a>>(
         cx.state_mut().temp.insert(decl, Some(temp));
         return Ok(None);
     }
-    let name = cx.state().name(cx.env(), id)?;
+    let name = cx.resolve(Some(id), cx.state().name(cx.env(), id)?);
     let expr = cx.expression(value);
     Ok(Some(if cx.state().has_declared(cx.env(), id) {
         cx.assign(instr.span, name, expr)

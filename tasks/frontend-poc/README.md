@@ -19,9 +19,87 @@ imports, explicit root selection and bailouts. The runner also executes the
 SWC output for `runtime.jsx` in Node with a small memo cache stub, checking
 cache hits, invalidation, early returns and captured values.
 
+For each focused fixture and each rewritten JS module in the compiler corpus,
+the runner also checks binding identities. It clears syntax contexts on a test
+copy, resolves it with SWC and compares the two trees' scope and reference
+contexts up to a one-to-one renaming of local marks. Empty, unresolved and
+module contexts must match exactly. The selection fixture also checks that
+the skipped function is unchanged, including its original marks.
+
 The shared [emitter](../../crates/react_compiler_core/src/codegen.rs) uses
 static dispatch. Each adapter builds its own AST directly. See the
 [SWC API and limitations](../../crates/swc_react_compiler/README.md).
+
+## End-to-end SWC benchmark
+
+Build [bench_swc](src/bin/bench_swc.rs) with each compiler revision and save
+the release binaries separately. Run from the repository root.
+
+```sh
+cargo build -p frontend-poc --release --locked --bin bench_swc
+python3 tasks/frontend-poc/compare.py /path/to/baseline target/release/bench_swc --swc --runs 8 --pairs 10
+```
+
+To reproduce the two-pass baseline, copy `src/bin/bench_swc.rs` and
+`src/corpus.rs` into the same paths under `tasks/frontend-poc` in a separate
+checkout of `4394c4d`. Omit the two marks from the call to `compile_components`
+there and insert the following before reading `compile_start.elapsed()`.
+Build that checkout with its own target directory.
+
+```rust
+if report.compiled > 0 {
+    program = program.apply(resolver(Mark::new(), Mark::new(), false));
+}
+```
+
+The total includes a fresh SWC globals context and source file per module,
+parsing, resolution, compilation, the fixer and printing. The pass timer
+covers compilation through a resolved output AST. File reads, initial syntax
+filtering and hashing printed strings are outside both timers. Each pair must
+match on module count, compiled roots, memo slots, diagnostic count and
+output hash. Each run starts two fresh processes, warms them up twice and
+alternates measurement order.
+
+The workload includes the focused fixtures, 200-component modules, a module
+selecting only the last 20 of 200 components, and compiler JS/JSX fixtures
+that SWC parses as modules. The corpus selects all roots to exercise the
+compiler independently of inference and fixture pragmas. This includes
+bailouts and is not representative of any particular bundler's selection policy.
+
+### Preserving SWC syntax contexts
+
+Compared with `4394c4d`, the emitter assigns syntax contexts as it builds
+nodes and keeps the original resolver marks for module bindings. The OXC
+specialization still uses just an identifier. Both release binaries used
+the same benchmark with the baseline adjustment above. All counts and
+printed output hashes matched over 8 runs of 10 pairs each.
+
+Times are median milliseconds per batch. Changes are medians of per-pair
+percentages, so they can differ from the ratio of the two medians. Negative
+values mean less time. The range describes the middle half of paired changes.
+
+| Workload                   | Two passes (ms) | One pass (ms) | End-to-end change |         Middle 50% | Compiler pass change |
+| -------------------------- | --------------: | ------------: | ----------------: | -----------------: | -------------------: |
+| 1,852 JS/JSX modules       |          169.29 |        169.43 |            +0.24% |   -0.73% to +1.28% |               +0.10% |
+| 34 focused fixtures        |            1.64 |          1.63 |            +0.19% | -20.25% to +21.60% |               -0.65% |
+| JSX                        |            3.65 |          3.59 |            -1.37% |   -4.83% to +1.33% |               -1.83% |
+| Callbacks                  |            8.71 |          8.52 |            -1.84% |   -4.21% to +0.25% |               -2.26% |
+| Control flow               |           20.18 |         20.18 |            +0.14% |   -2.17% to +2.07% |               +0.04% |
+| Destructuring and literals |            7.57 |          7.47 |            -1.95% |   -3.77% to +0.01% |               -2.34% |
+| 20 of 200 JSX roots        |            0.66 |          0.62 |            -6.49% |   -9.63% to -4.11% |              -10.83% |
+
+The corpus produced 1,578 compiled roots across 1,274 rewritten modules,
+6,124 memo slots and 678 diagnostics. The overall change was within the
+observed variation. When few roots change in a large module, resolving only
+once avoids revisiting many untouched functions. The short fixture batch
+was particularly noisy.
+
+Separately, 64 paired OXC measurements against the same checkpoint showed
+-0.60% for the full fixture compile (-2.08% to +0.54% middle half) and
++0.83% for callbacks (-0.45% to +2.23%). Initial Criterion increases on
+`App.tsx` and `binder.ts` did not reproduce over eight alternating pairs
+of the OXC benchmark executables (+0.03% and -0.01% by sample median).
+The OXC and SWC harnesses have different inputs and timing boundaries.
 
 ## Real HIR from SWC
 

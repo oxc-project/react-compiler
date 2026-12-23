@@ -685,6 +685,10 @@ impl<'a> Emitter<'a> for OxcContext<'a, '_> {
     fn dependency(&self, dep: &ReactiveScopeDependency<'a>) -> Result<Self::Expr, OxcDiagnostic> {
         ox_codegen_dependency(self, dep)
     }
+    type Binding = Ident<'a>;
+    fn resolve(&self, _: Option<IdentifierId>, name: Ident<'a>) -> Ident<'a> {
+        name
+    }
     fn identifier(&self, name: Ident<'a>) -> Self::Expr {
         oxc::Expression::new_identifier(SPAN, name, &self.ast)
     }

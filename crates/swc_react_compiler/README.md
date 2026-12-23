@@ -26,17 +26,21 @@ Selection is explicit because adding a memo cache hook to a callback or an
 ordinary utility function would be unsafe.
 
 ```rust,ignore
+let unresolved_mark = Mark::new();
+let top_level_mark = Mark::new();
+program = program.apply(resolver(unresolved_mark, top_level_mark, false));
 let report = swc_react_compiler::compile_components(
-    &mut program, file.start_pos, source, |start| components.contains(&start),
+    &mut program, file.start_pos, source, unresolved_mark, top_level_mark,
+    |start| components.contains(&start),
 )?;
-if report.compiled > 0 {
-    program = program.apply(resolver(unresolved_mark, top_level_mark, false));
-}
+program = program.apply(fixer(None));
 ```
 
-The input must have valid, unique source spans. Successful edits invalidate
-syntax contexts across the module, so run resolution again as shown and apply
-SWC's usual fixer before printing. The output owns its nodes. It does not need
+The input must have valid, unique source spans. Pass the original resolver
+marks and stay in the same SWC `GLOBALS` context. The emitter preserves existing
+bindings outside rewritten bodies and assigns syntax contexts to generated
+bindings. Continue with downstream transforms directly and apply SWC's usual
+fixer before printing. The output owns its nodes. It does not need
 the lowering arena or an OXC parser. The adapter inserts a collision-free
 import from `react/compiler-runtime` only when a compiled root uses memo slots.
 It respects module and function opt-outs and skips async and generator roots. Unsupported roots keep their syntax,

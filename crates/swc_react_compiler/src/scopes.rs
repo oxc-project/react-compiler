@@ -23,6 +23,8 @@ struct Symbol<'a> {
 
 #[derive(Default)]
 pub struct SwcScopes<'a> {
+    // References to bindings outside this root, including enclosing blocks.
+    pub external: rustc_hash::FxHashMap<swc_atoms::Atom, swc_common::SyntaxContext>,
     pub source: &'a str,
     // Id is an interned atom plus the resolver's syntax context.
     symbols: FxIndexMap<swc::Id, Symbol<'a>>,
@@ -144,6 +146,7 @@ impl<'a> SwcScopes<'a> {
     // Each root has an independent HIR environment. Keep module bindings
     // and discard only the previous root's local scope information.
     pub fn clear_function(&mut self) {
+        self.external.clear();
         self.parents.truncate(1);
         self.bindings.truncate(1);
         self.symbols.truncate(self.bindings[0].len());
@@ -379,6 +382,7 @@ impl Captures<'_, '_> {
         let symbol = SymbolId::new(index);
         let owner = self.scopes.symbol_scope(symbol);
         if owner == ROOT {
+            self.scopes.external.insert(id.sym.clone(), id.ctxt);
             return;
         }
         let nested =

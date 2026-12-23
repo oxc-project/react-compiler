@@ -25,7 +25,7 @@ impl<'a> Backend<'a, '_> {
             V::SequenceExpression { instructions, value, .. } => {
                 self.state.hoist_sequence_declarations(self.env, instructions, false);
                 let mut exprs = Vec::new();
-                for stmt in codegen::sequence(self, instructions, false)? {
+                for stmt in codegen::sequence(self, instructions, false)?.0.stmts {
                     let Stmt::Expr(e) = stmt else {
                         return Err(unsupported("statement in a value block"));
                     };
@@ -134,9 +134,11 @@ impl<'a> Backend<'a, '_> {
             I::GetIterator { collection, .. } => self.place(collection)?,
             I::IteratorNext { iterator, .. } => self.place(iterator)?,
             I::NextPropertyOf { value, .. } => self.place(value)?,
-            I::LoadGlobal { binding, .. } => reference(&binding.name()),
+            I::LoadGlobal { binding, .. } => {
+                Box::new(Expr::Ident(self.bindings.global(&binding.name())))
+            }
             I::Primitive { value, .. } => match value {
-                PrimitiveValue::Undefined => reference("undefined"),
+                PrimitiveValue::Undefined => reference("undefined", self.bindings.unresolved),
                 PrimitiveValue::Null => Box::new(Expr::Lit(js::Lit::Null(js::Null { span: SP }))),
                 PrimitiveValue::String(s) => {
                     string(s.as_str().ok_or_else(|| unsupported("non-UTF-8 string"))?)
@@ -238,7 +240,23 @@ impl<'a> Backend<'a, '_> {
             I::FunctionExpression { lowered_func, expr_type, name, .. } => {
                 let func =
                     codegen::nested_function(&self.env.functions[lowered_func.func], self.env)?;
+                // A closure can reference a declaration that appears later.
+                // Give these bindings their enclosing context before entering it.
+                for capture in &self.env.functions[lowered_func.func].context {
+                    let decl = self.env.identifiers[capture.identifier].declaration_id;
+                    let slot = &self.bindings.locals[decl.index()];
+                    if slot.get() == SyntaxContext::empty() {
+                        slot.set(self.scope);
+                    }
+                }
+                let ctxt = self.bindings.fresh();
+                if let Some(p) = &func.self_binding {
+                    self.set_context(p, self.bindings.fresh());
+                }
                 let mut inner = Backend {
+                    bindings: self.bindings,
+                    function: ctxt,
+                    scope: ctxt,
                     env: self.env,
                     state: self.state.nested(),
                     single_use: FxHashMap::default(),
@@ -261,6 +279,7 @@ impl<'a> Backend<'a, '_> {
                         js::ArrowFunctionBody::FunctionBody(body)
                     };
                     Box::new(Expr::Arrow(js::ArrowExpr {
+                        ctxt,
                         params,
                         body: Box::new(body),
                         is_async: func.is_async,
@@ -268,10 +287,11 @@ impl<'a> Backend<'a, '_> {
                     }))
                 } else {
                     let ident = match &func.self_binding {
-                        Some(p) => Some(id(&self.state.name(self.env, p.identifier)?)),
-                        None => name.map(|n| id(&n)),
+                        Some(p) => Some(self.local(p.identifier)?),
+                        None => name.map(|n| id(&n, self.bindings.fresh())),
                     };
                     let function = js::Function {
+                        ctxt,
                         params: params.into_iter().map(Into::into).collect(),
                         body: Some(body),
                         is_async: func.is_async,
@@ -356,7 +376,9 @@ impl<'a> Backend<'a, '_> {
                 };
                 Box::new(Expr::MetaProp(js::MetaPropExpr { span: SP, kind }))
             }
-            I::StoreGlobal { name, value, .. } => assignment(id(name).into(), self.place(value)?),
+            I::StoreGlobal { name, value, .. } => {
+                assignment(self.bindings.global(name).into(), self.place(value)?)
+            }
             I::PropertyDelete { object, property: key, .. } => {
                 let expr = Expr::Member(member(self.place(object)?, property(*key, true)));
                 Box::new(Expr::Unary(js::UnaryExpr {
