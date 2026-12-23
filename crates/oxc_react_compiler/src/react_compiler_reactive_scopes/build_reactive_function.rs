@@ -230,12 +230,15 @@ impl<'a, 'h> Context<'a, 'h> {
         &self,
         block: BlockId,
     ) -> Result<(BlockId, ReactiveTerminalTargetKind), OxcDiagnostic> {
-        let mut has_preceding_loop = false;
+        let mut has_intervening_breakable = false;
         for i in (0..self.control_flow_stack.len()).rev() {
             let target = &self.control_flow_stack[i];
             if target.block() == block {
+                // Breaking out of a loop requires an explicit break, and requires a
+                // label if a loop or switch sits between the break and this loop,
+                // since an unlabeled break would only exit the innermost one.
                 let kind = if target.is_loop() {
-                    if has_preceding_loop {
+                    if has_intervening_breakable {
                         ReactiveTerminalTargetKind::Labeled
                     } else {
                         ReactiveTerminalTargetKind::Unlabeled
@@ -247,7 +250,9 @@ impl<'a, 'h> Context<'a, 'h> {
                 };
                 return Ok((target.block(), kind));
             }
-            has_preceding_loop = has_preceding_loop || target.is_loop();
+            has_intervening_breakable = has_intervening_breakable
+                || target.is_loop()
+                || matches!(target, ControlFlowTarget::Switch { .. });
         }
         Err(diagnostics::expected_break_target(block.index()))
     }
@@ -402,8 +407,10 @@ impl<'a, 'b, 'h> Driver<'a, 'b, 'h> {
                         } else {
                             None
                         };
-                    if let Some(ft) = fallthrough_id {
-                        schedule_ids.push(self.cx.schedule(ft, "switch")?);
+                    // Schedule the switch even when its fallthrough is unreachable, so
+                    // that `get_break_target` sees it on the control-flow stack.
+                    if !self.cx.is_scheduled(*fallthrough) {
+                        schedule_ids.push(self.cx.schedule(*fallthrough, "switch")?);
                     }
 
                     // TS processes cases in reverse order, then reverses the result.
