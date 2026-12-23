@@ -42,6 +42,7 @@ pub struct Gates {
     plans: FxHashMap<u32, Gate>,
     before: Vec<Stmt>,
     default_export: Option<Ident>,
+    var_scope: Option<SyntaxContext>,
 }
 
 impl Gates {
@@ -82,12 +83,15 @@ impl Gates {
         let compiled = gate.function(&original.function);
         let top = gate.callee.ctxt;
         let test = invoke(gate.callee, vec![]);
-        if let Some(h) = gate.hoisted {
+        if let Some(mut h) = gate.hoisted {
+            // Unlike the TS implementation, hoist the gate result too. A
+            // synchronous early call safely falls back to the original.
+            h.result.ctxt = self.var_scope.unwrap_or(top);
             // Preserve the hoisted name when e.g. memo(Foo) precedes Foo.
             // Evaluate the gate once, then forward each argument including rest.
             let wrapper = h.wrapper(&original.function, id.clone(), top);
             self.before.push(Stmt::Decl(function(h.optimized, compiled)));
-            self.before.push(Stmt::Decl(constant(h.result, test)));
+            self.before.push(Stmt::Decl(variable(h.result, test, VarDeclKind::Var)));
             self.before.push(Stmt::Decl(function(h.original, original.function)));
             return wrapper;
         }
@@ -96,7 +100,7 @@ impl Gates {
             let ctxt = fresh(top);
             branch.visit_mut_with(&mut PrivateName(id.to_id(), ctxt));
         }
-        constant(id, conditional(test, Expr::Fn(optimized), Expr::Fn(original)))
+        variable(id, conditional(test, Expr::Fn(optimized), Expr::Fn(original)), VarDeclKind::Const)
     }
 }
 
@@ -109,9 +113,9 @@ impl VisitMut for PrivateName {
     }
 }
 
-fn constant(id: Ident, value: Box<Expr>) -> Decl {
+fn variable(id: Ident, value: Box<Expr>, kind: VarDeclKind) -> Decl {
     Decl::Var(Box::new(VarDecl {
-        kind: VarDeclKind::Const,
+        kind,
         decls: vec![VarDeclarator {
             span: SP,
             name: id.into(),
@@ -223,6 +227,17 @@ impl Hoisted {
 }
 
 impl VisitMut for Gates {
+    fn visit_mut_function(&mut self, f: &mut Function) {
+        let parent = self.var_scope.replace(f.ctxt);
+        f.visit_mut_children_with(self);
+        self.var_scope = parent;
+    }
+    fn visit_mut_arrow_expr(&mut self, f: &mut ArrowExpr) {
+        let parent = self.var_scope.replace(f.ctxt);
+        f.visit_mut_children_with(self);
+        self.var_scope = parent;
+    }
+
     fn visit_mut_expr(&mut self, e: &mut Expr) {
         let start = match e {
             Expr::Fn(f) => Some(f.function.span.lo.0),

@@ -21,7 +21,7 @@ function Component_optimized(t0, ...t1) {
 	}
 	return t3;
 }
-const isForgetEnabled_Fixtures_result = isForgetEnabled_Fixtures();
+var isForgetEnabled_Fixtures_result = isForgetEnabled_Fixtures();
 function Component_unoptimized({ value }, ...rest) {
 	return <span>{value + rest.length}</span>;
 }

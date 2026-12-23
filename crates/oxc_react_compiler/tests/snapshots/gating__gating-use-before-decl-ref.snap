@@ -21,7 +21,7 @@ function Foo_withRef_optimized(props, ref) {
 	}
 	return t0;
 }
-const isForgetEnabled_Fixtures_result = isForgetEnabled_Fixtures();
+var isForgetEnabled_Fixtures_result = isForgetEnabled_Fixtures();
 function Foo_withRef_unoptimized(props, ref) {
 	return <Stringify ref={ref} {...props} />;
 }

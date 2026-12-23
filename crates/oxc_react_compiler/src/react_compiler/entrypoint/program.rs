@@ -2390,12 +2390,13 @@ fn ox_replace_arrow<'a>(
 }
 
 /// Build `const <name> = <gating_expression>;`
-fn ox_build_gated_const_decl<'a>(
+fn ox_build_gated_decl<'a>(
     ast: &AstBuilder<'a>,
     gating_expression: &Expression<'a>,
     name: &str,
     name_span: Span,
     declaration_span: Span,
+    kind: VariableDeclarationKind,
 ) -> Statement<'a> {
     let declarator = VariableDeclarator::new(
         declaration_span,
@@ -2405,13 +2406,7 @@ fn ox_build_gated_const_decl<'a>(
         false,
         ast,
     );
-    Statement::new_variable_declaration(
-        declaration_span,
-        VariableDeclarationKind::Const,
-        [declarator],
-        false,
-        ast,
-    )
+    Statement::new_variable_declaration(declaration_span, kind, [declarator], false, ast)
 }
 
 /// The one visitor type behind every oxc-AST traversal of the transform phase,
@@ -2505,8 +2500,14 @@ impl<'a> OxcVisitor<'a, '_> {
         let gated = if let Some((name, export_span)) = replacement {
             let (name, name_span) =
                 name.map_or(("anonymous", SPAN), |(name, span)| (name.as_str(), span));
-            let const_decl =
-                ox_build_gated_const_decl(ast, gating_expression, name, name_span, SPAN);
+            let const_decl = ox_build_gated_decl(
+                ast,
+                gating_expression,
+                name,
+                name_span,
+                SPAN,
+                VariableDeclarationKind::Const,
+            );
             if let Some(export_span) = export_span {
                 let decl = match const_decl {
                     Statement::VariableDeclaration(d) => Declaration::VariableDeclaration(d),
@@ -2524,12 +2525,13 @@ impl<'a> OxcVisitor<'a, '_> {
             let id = f.id.as_ref().map(|id| (id.name, id.span));
             if let Some((name, name_span)) = id {
                 *export_default_name = Some(name);
-                ox_build_gated_const_decl(
+                ox_build_gated_decl(
                     ast,
                     gating_expression,
                     name.as_str(),
                     name_span,
                     export_span,
+                    VariableDeclarationKind::Const,
                 )
             } else {
                 Statement::new_export_default_declaration(
@@ -2907,7 +2909,17 @@ fn ox_apply_hoisted_gating<'a>(
     oxc_ast_visit::VisitMut::visit_program(&mut visitor, program);
     let decls = vec![
         Statement::FunctionDeclaration(compiled),
-        ox_build_gated_const_decl(ast, &ox_gating_call(ast, gate), condition.as_str(), SPAN, SPAN),
+        // Unlike the TS implementation, hoist the result binding as well as
+        // the wrapper. An eager call before the declaration sees undefined
+        // and uses the original function. The gate still runs once in place.
+        ox_build_gated_decl(
+            ast,
+            &ox_gating_call(ast, gate),
+            condition.as_str(),
+            SPAN,
+            SPAN,
+            VariableDeclarationKind::Var,
+        ),
         Statement::FunctionDeclaration(original),
     ];
     let mut visitor = OxcVisitor {

@@ -23,7 +23,7 @@ function Foo_optimized(t0) {
 	}
 	return t1;
 }
-const isForgetEnabled_Fixtures_result = isForgetEnabled_Fixtures();
+var isForgetEnabled_Fixtures_result = isForgetEnabled_Fixtures();
 function Foo_unoptimized({ prop1, prop2 }) {
 	"use memo";
 	return <Stringify prop1={prop1} prop2={prop2} />;

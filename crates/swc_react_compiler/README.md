@@ -74,8 +74,8 @@ Both entry points use the same result types as the OXC frontend.
 - Set `gating` to the module and export of a zero-argument feature gate.
   The gate runs once per compiled definition. A false result uses the
   original function. For earlier references such as `memo(Card)`, a hoisted
-  wrapper preserves the binding. As in OXC, calling the wrapper before the
-  declaration runs can read the gate result before it initializes.
+  wrapper preserves the binding. Calls before gate initialization use the
+  original function. The gate still runs once at the declaration.
 - Set `dynamic_gating.source` to allow `"use memo if(showCard)"`. This
   imports `showCard` from that module and overrides the static gate.
 - On the client, `environment.enable_emit_hook_guards` wraps the body and
