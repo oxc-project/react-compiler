@@ -12,9 +12,7 @@ use oxc_diagnostics::{Diagnostics, OxcDiagnostic};
 use oxc_str::Ident;
 use react_compiler_core::{
     diagnostics::should_panic,
-    options::{
-        CompilationMode, CompilerOutputMode, PluginOptions, find_directive_disabling_memoization,
-    },
+    options::{CompilerOutputMode, PluginOptions, find_directive_disabling_memoization},
     pipeline::{self, FunctionResult, PipelineContext},
     program::{Compiled, FunctionPolicy},
     react_compiler_hir::environment::{CompiledEnvironmentTemplate, OutputMode, UidTable},
@@ -26,13 +24,15 @@ use swc_common::{BytePos, DUMMY_SP as SP, Mark, SyntaxContext};
 use swc_ecma_ast as js;
 use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
-/// Outcomes for selected component roots. Unselected roots and modules
-/// with a file-level opt-out do not contribute to these counts.
+/// Counts for the original roots considered before compilation finished or
+/// aborted. Each recorded outcome contributes to exactly one count. Outlined
+/// helpers and unselected functions are excluded.
+#[must_use]
 #[derive(Default)]
 pub struct CompileReport {
     /// Successful rewrites, including functions with no cache slots.
     pub compiled: usize,
-    /// Opt-outs, unsupported roots, and functions with compilation errors.
+    /// Opt-outs, bailouts, analyzed roots, and edits discarded on a fatal error.
     pub skipped: usize,
     /// Total slots across all rewritten roots.
     pub memo_slots: u32,
@@ -127,17 +127,11 @@ fn imports_cache(import: &js::ImportDecl) -> bool {
     })
 }
 
-/// Compile caller-selected component roots with default React 19 settings.
-/// Pass a freshly parsed and resolved module. The predicate receives the same
-/// byte offsets as `lower_program`. It is the caller's responsibility to select
-/// components, since adding a cache hook to an ordinary function is unsafe.
-///
-/// Supply the same marks used to resolve the input and run in the same SWC
-/// GLOBALS context. Output is resolved and ready for downstream transforms.
-pub fn compile_components(
+// Exercise explicit root selection independently of inference in parity tests.
+#[cfg(test)]
+pub(super) fn compile_components(
     program: &mut js::Program,
-    base: BytePos,
-    source: &str,
+    file: &swc_common::SourceFile,
     unresolved_mark: Mark,
     top_level_mark: Mark,
     select: impl FnMut(u32) -> bool,
@@ -145,44 +139,20 @@ pub fn compile_components(
     compile_selected(
         Input::Transform(program),
         None,
-        base,
-        source,
+        file,
         unresolved_mark,
         top_level_mark,
         PluginOptions::default(),
-        None,
         None,
         Some(select),
     )
 }
 
-/// Experimental equivalent of OXC's all-functions mode for resolved programs.
-/// Only use on inputs where compiling every program-scope function is intended.
-/// The resolver and source requirements are the same as for [`compile_components`].
-pub fn compile_all(
-    program: &mut js::Program,
-    base: BytePos,
-    source: &str,
-    unresolved_mark: Mark,
-    top_level_mark: Mark,
-) -> Result<CompileReport, OxcDiagnostic> {
-    compile_selected(
-        Input::Transform(program),
-        None,
-        base,
-        source,
-        unresolved_mark,
-        top_level_mark,
-        PluginOptions { compilation_mode: CompilationMode::All, ..Default::default() },
-        None,
-        None,
-        None::<fn(u32) -> bool>,
-    )
-}
-
 /// Compile a resolved JS, JSX, TS or TSX program. Pass the parser's comment
 /// store for suppression handling and printing. On a fatal report neither
-/// the program nor its comments have been modified.
+/// the program nor its comments have been modified. A rejected input or
+/// invalid host configuration returns `Err`. Compilation diagnostics belong
+/// to [`CompileReport`], including recoverable per-function failures.
 pub fn compile(
     program: &mut js::Program,
     file: &swc_common::SourceFile,
@@ -194,13 +164,11 @@ pub fn compile(
     compile_selected(
         Input::Transform(program),
         None,
-        file.start_pos,
-        &file.src,
+        file,
         unresolved_mark,
         top_level_mark,
         options,
         comments,
-        Some(&file.name),
         None::<fn(u32) -> bool>,
     )
 }
@@ -219,13 +187,11 @@ pub fn compile_with_outcomes(
     let result = compile_selected(
         Input::Transform(program),
         Some(outcomes),
-        file.start_pos,
-        &file.src,
+        file,
         unresolved_mark,
         top_level_mark,
         options,
         comments,
-        Some(&file.name),
         None::<fn(u32) -> bool>,
     );
     match &result {
@@ -251,13 +217,11 @@ pub fn lint(
     let report = compile_selected(
         Input::Lint(program),
         None,
-        file.start_pos,
-        &file.src,
+        file,
         unresolved_mark,
         top_level_mark,
         options,
         comments,
-        Some(&file.name),
         None::<fn(u32) -> bool>,
     )?;
     Ok(LintResult::new(report.diagnostics, report.fatal))
@@ -272,19 +236,30 @@ enum Input<'a> {
 fn compile_selected(
     input: Input<'_>,
     mut outcomes: Option<&mut Vec<FunctionCompilationOutcome>>,
-    base: BytePos,
-    source: &str,
+    file: &swc_common::SourceFile,
     unresolved_mark: Mark,
     top_level_mark: Mark,
     mut options: PluginOptions,
     comments: Option<&SingleThreadedComments>,
-    file: Option<&swc_common::FileName>,
     mut select: Option<impl FnMut(u32) -> bool>,
 ) -> Result<CompileReport, OxcDiagnostic> {
+    let base = file.start_pos;
+    let source = file.src.as_str();
     let program = match &input {
         Input::Transform(program) => &**program,
         Input::Lint(program) => *program,
     };
+    if unresolved_mark == top_level_mark
+        || [unresolved_mark, top_level_mark].contains(&Mark::root())
+    {
+        return Err(OxcDiagnostic::error("Expected distinct, non-root SWC resolver marks"));
+    }
+    // Source slices and reported offsets are relative to this file.
+    // Reject a mismatched SourceMap entry before subtracting the base.
+    let span = swc_common::Spanned::span(program);
+    if !span.is_dummy() && (span.lo < base || span.hi > file.end_pos) {
+        return Err(OxcDiagnostic::error("SWC program span is outside its source file"));
+    }
     let (prefix, module_opt_out) = match program {
         js::Program::Script(script) => directives(script.body.iter().map(directive), &options),
         js::Program::Module(module) => {
@@ -321,11 +296,6 @@ fn compile_selected(
             )
         }
     };
-    if unresolved_mark == top_level_mark
-        || [unresolved_mark, top_level_mark].contains(&Mark::root())
-    {
-        return Err(OxcDiagnostic::error("Expected distinct, non-root SWC resolver marks"));
-    }
     let top = SyntaxContext::empty().apply_mark(top_level_mark);
     let unresolved = SyntaxContext::empty().apply_mark(unresolved_mark);
     let mut names = Names::default();
@@ -336,7 +306,7 @@ fn compile_selected(
     }
     let mut imports = super::imports::Imports::default();
     let features =
-        super::imports::Runtime::prepare(&options, &mut names, &mut imports, source, file)?;
+        super::imports::Runtime::prepare(&options, &mut names, &mut imports, source, &file.name)?;
     let mut runtime = String::from("_c");
     let mut suffix = 2;
     while names.has_symbol_name(&runtime) {
@@ -454,6 +424,7 @@ fn compile_selected(
                                     None,
                                     &mut context.report.diagnostics,
                                 );
+                                context.report.skipped += 1;
                                 context.report.fatal = true;
                                 return;
                             }
@@ -505,6 +476,7 @@ fn compile_selected(
         },
     )?;
     if context.report.fatal {
+        context.report.skipped += context.report.compiled;
         context.report.compiled = 0;
         context.report.memo_slots = 0;
     } else if context.report.compiled != 0 {

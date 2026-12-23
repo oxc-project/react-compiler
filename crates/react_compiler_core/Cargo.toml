@@ -16,6 +16,10 @@ include = ["src/**/*", "LICENSE", "README.md"]
 [lib]
 doctest = false
 
+[features]
+# Only the HIR comparison runner needs individual passes.
+internal_testing = []
+
 [dependencies]
 hmac-sha256 = { workspace = true }
 lazy-regex = { workspace = true }

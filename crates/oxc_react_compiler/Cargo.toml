@@ -18,7 +18,7 @@ doctest = false
 
 [features]
 # Access native lowering for differential HIR tests.
-experimental_frontend = []
+internal_testing = []
 
 [dependencies]
 cow-utils = { workspace = true }

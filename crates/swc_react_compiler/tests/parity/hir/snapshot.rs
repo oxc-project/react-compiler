@@ -1,5 +1,6 @@
 //! Verify canonical HIR at the same pipeline boundaries for both frontends.
 use oxc_diagnostics::OxcDiagnostic;
+use react_compiler_core::frontend::LowerInnerResult;
 use react_compiler_core::react_compiler_hir::visitors::{
     each_terminal_all_successors, each_terminal_operand,
 };
@@ -7,9 +8,7 @@ use react_compiler_core::react_compiler_hir::{
     HirFunction, Terminal, assert_consistent_identifiers, assert_terminal_preds_exist,
     assert_terminal_successors_exist, environment::Environment,
 };
-use react_compiler_core::react_compiler_lowering::build_hir::LowerInnerResult;
-use react_compiler_core::react_compiler_ssa::{eliminate_redundant_phi, enter_ssa};
-use react_compiler_core::react_compiler_typeinference::infer_types;
+use react_compiler_core::testing::{eliminate_redundant_phi, enter_ssa, infer_types};
 
 /// An early compiler bailout is compared separately from completed HIR.
 /// Preserve the pre-SSA dump if the failure happened during SSA construction.

@@ -9,6 +9,10 @@
 use crate::diagnostics;
 use crate::react_compiler_hir::environment::Environment;
 use crate::react_compiler_hir::*;
+pub use crate::react_compiler_reactive_scopes::{
+    build_reactive_function, outline_captured_closures, prune_unused_labels, prune_unused_lvalues,
+    rename_variables, visitors::ReactiveFunctionVisitor,
+};
 use oxc_allocator::{Allocator, ArenaVec};
 use oxc_diagnostics::OxcDiagnostic;
 use oxc_str::{Ident, IdentHashSet, format_ident};

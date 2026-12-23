@@ -9,6 +9,14 @@ a lowered function and runs SSA construction, inference, validation, optimizatio
 and reactive scope analysis. The frontend supplies file state through
 `PipelineContext` and an emitter callback. Lint builds specialize away the emitter.
 
+## API boundary
+
+Bundlers should depend on a frontend. Both frontends re-export the same
+[`config`](src/lib.rs) types. The HIR, lowering, emitter and program interfaces
+are for adapters built alongside this core. Inference, optimization, validation
+and SSA passes are private to the pipeline. The `internal_testing` feature
+exposes only the extra operations needed by the differential HIR tests.
+
 ## Adding a frontend
 
 1. Implement [Scopes](src/scope.rs) using the host resolver and file-local IDs.

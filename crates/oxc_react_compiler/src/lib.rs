@@ -5,7 +5,7 @@ mod react_compiler_lowering;
 mod react_compiler_reactive_scopes;
 mod scope;
 
-use react_compiler_core::{diagnostics, options, react_compiler_hir, react_compiler_utils};
+use react_compiler_core::{diagnostics, options, react_compiler_hir};
 
 use crate::react_compiler::entrypoint::imports::{
     has_memo_cache_function_import, validate_restricted_imports,
@@ -18,22 +18,7 @@ pub use crate::react_compiler::entrypoint::compile_result::{
 };
 pub use crate::react_compiler::entrypoint::program::{CompileOutput, react_wrapper_callee_name};
 
-// Re-export the core configuration types for existing OXC integrations.
-pub use crate::options::{
-    CompilationMode, CompilerOutputMode, CompilerTarget, DynamicGatingConfig, GatingConfig,
-    PanicThreshold, PluginOptions,
-};
-pub use crate::react_compiler_hir::Effect;
-pub use crate::react_compiler_hir::environment_config::{
-    EnvironmentConfig, ExhaustiveEffectDepsMode, ExternalFunctionConfig, HookConfig,
-    InstrumentationConfig,
-};
-pub use crate::react_compiler_hir::type_config::{
-    AliasingEffectConfig, AliasingSignatureConfig, ApplyArgConfig, BuiltInTypeRef,
-    FunctionTypeConfig, HookTypeConfig, ObjectTypeConfig, TypeConfig, TypeReferenceConfig,
-    ValueKind, ValueReason,
-};
-pub use crate::react_compiler_utils::FxIndexMap;
+pub use react_compiler_core::config::*;
 
 use oxc_ast::ast::Program;
 use oxc_diagnostics::Diagnostics;
@@ -139,9 +124,20 @@ pub fn lint<'a>(
     LintResult::new(diagnostics, fatal)
 }
 
-/// Entry point for differential HIR checks.
-#[cfg(feature = "experimental_frontend")]
-pub mod experimental_frontend {
-    pub use crate::react_compiler_lowering::{FunctionNode, lower};
-    pub use crate::scope::ScopeResolver;
+/// Lower a single semantic node for the cross-frontend HIR comparison.
+/// The native scope adapter and preserved syntax never leave this crate.
+#[doc(hidden)]
+#[cfg(feature = "internal_testing")]
+pub fn lower_for_test<'a>(
+    semantic: &Semantic<'_>,
+    node: oxc_ast::AstKind<'a>,
+    env: &mut react_compiler_hir::environment::Environment<'a>,
+) -> react_compiler_core::frontend::LowerInnerResult<'a> {
+    use react_compiler_lowering::{FunctionNode, lower};
+    let function = match node {
+        oxc_ast::AstKind::Function(f) => FunctionNode::Function(f),
+        oxc_ast::AstKind::ArrowFunctionExpression(a) => FunctionNode::Arrow(a),
+        _ => unreachable!("expected a function node"),
+    };
+    lower(&function, &scope::ScopeResolver::new(semantic), env).map(|(hir, _)| hir)
 }

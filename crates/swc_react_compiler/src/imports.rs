@@ -109,7 +109,7 @@ impl Runtime {
         names: &mut Names,
         imports: &mut Imports,
         source: &str,
-        file: Option<&FileName>,
+        file: &FileName,
     ) -> Result<Self, OxcDiagnostic> {
         let mut runtime = Self::default();
         let env = &options.environment;
@@ -134,10 +134,10 @@ impl Runtime {
                     flag,
                     global: config.global_gating.clone(),
                     filename: match file {
-                        Some(FileName::Real(path)) => path.to_string_lossy().into_owned(),
-                        Some(FileName::Custom(name)) => name.clone(),
-                        Some(name) if !matches!(name, FileName::Anon) => name.to_string(),
-                        _ => String::new(),
+                        FileName::Real(path) => path.to_string_lossy().into_owned(),
+                        FileName::Custom(name) => name.clone(),
+                        FileName::Anon => String::new(),
+                        name => name.to_string(),
                     },
                 });
             }

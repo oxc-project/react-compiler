@@ -10,13 +10,13 @@ use syntax::{OxcExpr, OxcMember};
 use crate::diagnostics;
 use crate::react_compiler_hir::environment::{Environment, OutputMode};
 use crate::react_compiler_hir::*;
-use crate::react_compiler_utils::{FxIndexMap, FxIndexSet};
 use crate::scope::BindingKind as AstBindingKind;
 use crate::scope::DeclKind;
 use crate::scope::ScopeId;
 use crate::scope::ScopeKind;
 use crate::scope::ScopeResolver;
 use crate::scope::SymbolId;
+use react_compiler_core::{FxIndexMap, frontend::FxIndexSet};
 use rustc_hash::FxHashSet;
 
 use oxc_allocator::ArenaVec;

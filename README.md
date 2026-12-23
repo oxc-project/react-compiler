@@ -30,7 +30,8 @@ The corpus and reviewed snapshots stay under `crates/oxc_react_compiler/` so the
 remain stable in the oxc mirror. Only the OXC suite writes snapshots.
 The SWC suite checks the OXC reference against those snapshots, then compares both
 frontends' diagnostics, lint results, per-function outcomes and normalized output.
-It also checks HIR and resolved bindings. [Known parser differences](crates/swc_react_compiler/tests/parity/parser.rs)
+The SWC library test target checks HIR and resolved bindings using private
+helpers. Run `cargo test -p swc_react_compiler` to include both targets. [Known parser differences](crates/swc_react_compiler/tests/parity/parser.rs)
 are checked explicitly. Run [Sprout](tasks/sprout/) with `just sprout` to compare runtime
 behavior using both the fixture settings and default inference. The SWC run includes
 hygiene and the fixer before printing.

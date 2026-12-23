@@ -9,7 +9,6 @@ use std::{error::Error, path::Path};
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
 use oxc_parser::Source;
-use oxc_react_compiler::experimental_frontend::{FunctionNode, ScopeResolver, lower};
 use oxc_semantic::SemanticBuilder;
 use oxc_span::SourceType;
 use swc_common::{FileName, GLOBALS, Globals, Mark, SourceMap};
@@ -57,15 +56,9 @@ fn native(source: &str, source_type: SourceType) -> Result<Vec<Snapshot>> {
     }
     roots.sort_by_key(|(start, _)| *start);
     let mut dump = Vec::with_capacity(roots.len());
-    let scope = ScopeResolver::new(&result.semantic);
     for (_, node) in roots {
         let mut ctx = Context::new(&allocator);
-        let function = match node {
-            AstKind::Function(f) => FunctionNode::Function(f),
-            AstKind::ArrowFunctionExpression(a) => FunctionNode::Arrow(a),
-            _ => unreachable!(),
-        };
-        let hir = lower(&function, &scope, &mut ctx.env).map(|(hir, _)| hir);
+        let hir = oxc_react_compiler::lower_for_test(&result.semantic, node, &mut ctx.env);
         dump.push(check(ctx.env, hir)?);
     }
     Ok(dump)
@@ -77,7 +70,7 @@ fn from_swc(
     source: &str,
 ) -> Result<Vec<Snapshot>> {
     let mut snapshots = Vec::new();
-    swc_react_compiler::lower_program(program, base, source, |start, ctx, hir| {
+    crate::lower_program(program, base, source, |start, ctx, hir| {
         snapshots.push((start, check(ctx.env, hir)));
     })?;
     snapshots.sort_by_key(|(start, _)| *start);

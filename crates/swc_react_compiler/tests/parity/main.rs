@@ -1,8 +1,6 @@
 //! Compare configured native compilation, including suppression comments.
 #[path = "../common/bindings.rs"]
 mod bindings;
-mod codegen;
-mod hir;
 mod output;
 mod parser;
 
@@ -202,6 +200,7 @@ fn swc(
         &mut outcomes,
     )
     .unwrap();
+    assert_eq!(report.compiled + report.skipped, outcomes.len(), "{name}");
     let actual = Stats {
         outcomes,
         lint,

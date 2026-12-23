@@ -14,26 +14,28 @@ mod statements;
 mod syntax;
 mod typescript;
 
-pub use compile::{
-    CompileReport, compile, compile_all, compile_components, compile_with_outcomes, lint,
-};
-use options::CompilationMode;
+pub use compile::{CompileReport, compile, compile_with_outcomes, lint};
+pub use options::*;
+pub use react_compiler_core::config as options;
+
+#[cfg(test)]
+#[path = "../tests/parity/internal.rs"]
+mod parity;
+
 use react_compiler_core::diagnostics::frontend_invariant;
 use react_compiler_core::react_compiler_hir::{
     ReactFunctionType,
     environment::{CompiledEnvironmentTemplate, OutputMode},
 };
 pub use react_compiler_core::{
-    EnvironmentConfig,
     diagnostics::{ErrorCategory, LintDiagnostic, LintResult},
-    options,
     pipeline::{FunctionCompilationOutcome, FunctionCompilationOutcomeKind},
 };
 
 use oxc_allocator::Allocator;
 use oxc_diagnostics::OxcDiagnostic;
+use react_compiler_core::frontend::LowerInnerResult;
 use react_compiler_core::frontend::{BindingKind, Context};
-use react_compiler_core::react_compiler_lowering::build_hir::LowerInnerResult;
 use swc_ecma_ast as swc;
 use swc_ecma_visit::{Visit, VisitWith};
 
@@ -350,7 +352,8 @@ impl<
 /// receives the file-relative start offset, lowering environment and HIR
 /// (or a per-function bailout). Nested functions live in the same environment.
 /// The arena is released after each callback. A file can have zero roots.
-pub fn lower_program(
+#[cfg(test)]
+fn lower_program(
     program: &swc::Program,
     base: swc_common::BytePos,
     source: &str,

@@ -31,8 +31,9 @@ swc_ecma_ast = { workspace = true }
 swc_ecma_visit = { workspace = true }
 
 [dev-dependencies]
+react_compiler_core = { workspace = true, features = ["internal_testing"] }
 react_compiler_test_support = { workspace = true, features = ["suite"] }
-oxc_react_compiler = { workspace = true, features = ["experimental_frontend"] }
+oxc_react_compiler = { workspace = true, features = ["internal_testing"] }
 oxc_ast = { workspace = true }
 oxc_codegen = { workspace = true }
 oxc_parser = { workspace = true }

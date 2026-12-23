@@ -51,6 +51,7 @@ fn check_runtime(code: &str, checks: &str) {
 /// fixture pragmas. Only valid JS/JSX modules with actual rewrites contribute.
 fn corpus_bindings(dir: &Path) {
     let paths = super::module_files(dir, false);
+    let mut rejected = Vec::new();
     let mut modules = 0;
     let mut roots = 0;
     for path in &paths {
@@ -60,38 +61,33 @@ fn corpus_bindings(dir: &Path) {
             let file = map.new_source_file(FileName::Real(path.clone()).into(), source.clone());
             let syntax = Syntax::Es(EsSyntax { jsx: true, ..Default::default() });
             let mut errors = vec![];
-            let Ok(module) =
+            let Some(module) =
                 parse_file_as_module(&file, syntax, Default::default(), None, &mut errors)
+                    .ok()
+                    .filter(|_| errors.is_empty())
             else {
+                rejected.push(super::snapshot::fixture_name(path));
                 return;
             };
-            if !errors.is_empty() {
-                return;
-            }
             let unresolved = Mark::new();
             let top = Mark::new();
             let mut program = js::Program::Module(module).apply(resolver(unresolved, top, false));
-            // The explicit component API has different root discovery and
+            // Explicit component selection has different root discovery and
             // async handling. Check both on the pristine resolver output.
             let mut selected = program.clone();
-            let selected_report = swc_react_compiler::compile_components(
-                &mut selected,
-                file.start_pos,
-                &source,
-                unresolved,
-                top,
-                |_| true,
-            )
-            .unwrap();
+            let selected_report =
+                crate::compile::compile_components(&mut selected, &file, unresolved, top, |_| true)
+                    .unwrap();
             if selected_report.compiled > 0 {
                 check_bindings(&path.display().to_string(), &selected, unresolved, top, false);
             }
-            let report = swc_react_compiler::compile_all(
+            let report = crate::compile(
                 &mut program,
-                file.start_pos,
-                &source,
+                &file,
                 unresolved,
                 top,
+                PluginOptions { compilation_mode: CompilationMode::All, ..Default::default() },
+                None,
             )
             .unwrap();
             if report.compiled > 0 {
@@ -101,6 +97,8 @@ fn corpus_bindings(dir: &Path) {
             }
         });
     }
+    rejected.sort_unstable();
+    assert_eq!(rejected, super::parser::JS_MODULE_ERRORS);
     assert!(modules >= 1389 && roots >= 1705, "SWC binding coverage dropped");
 }
 
@@ -143,21 +141,21 @@ fn native_codegen() {
             };
             let unchanged = (name == "selected").then(|| first_item(&program));
             let report = if name == "selected" {
-                swc_react_compiler::compile_components(
+                crate::compile::compile_components(
                     &mut program,
-                    file.start_pos,
-                    &source,
+                    &file,
                     unresolved,
                     top_level,
                     |start| start > 0,
                 )
             } else {
-                swc_react_compiler::compile_all(
+                crate::compile(
                     &mut program,
-                    file.start_pos,
-                    &source,
+                    &file,
                     unresolved,
                     top_level,
+                    PluginOptions { compilation_mode: CompilationMode::All, ..Default::default() },
+                    None,
                 )
             }
             .unwrap();

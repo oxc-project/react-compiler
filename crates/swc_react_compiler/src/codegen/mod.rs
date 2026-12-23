@@ -3,17 +3,17 @@
 mod expressions;
 mod jsx;
 mod runtime;
-use react_compiler_core::diagnostics::frontend_invariant;
-use react_compiler_core::react_compiler_reactive_scopes::outline_captured_closures::{
+use react_compiler_core::codegen::outline_captured_closures::{
     ClosureOutlinePlan, plan_captured_closure_outlining,
 };
+use react_compiler_core::diagnostics::frontend_invariant;
 
 use oxc_diagnostics::OxcDiagnostic;
 use oxc_span::Span;
 use oxc_str::{Ident, IdentHashSet};
+use react_compiler_core::codegen::ReactiveFunctionVisitor;
 use react_compiler_core::codegen::{self, Emitter, LvalueRef, State, codegen_label, emit_value};
 use react_compiler_core::react_compiler_hir::{environment::Environment, *};
-use react_compiler_core::react_compiler_reactive_scopes::visitors::ReactiveFunctionVisitor;
 use rustc_hash::FxHashMap;
 use std::{cell::Cell, rc::Rc};
 use swc_common::DUMMY_SP as SP;
@@ -126,7 +126,7 @@ impl Bindings<'_> {
         env: &mut Environment<'a>,
         declarations: &mut Vec<js::FnDecl>,
     ) -> Result<()> {
-        use react_compiler_core::react_compiler_reactive_scopes::rename_variables;
+        use react_compiler_core::codegen::rename_variables;
 
         let mut func = codegen::nested_function(hir, env)?;
         let identifiers = rename_variables(&mut func, env);
