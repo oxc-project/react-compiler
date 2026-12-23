@@ -279,7 +279,7 @@ fn transform_impl(
         fatal: false,
         code: codegen_return.code,
         map: codegen_return.map.map(SourceMap::from),
-        errors: OxcError::from_diagnostics(filename, source_text, diagnostics),
+        errors: into_errors(filename, source_text, diagnostics),
         compilation_outcomes,
     }
 }
@@ -287,7 +287,23 @@ fn transform_impl(
 fn error_result(filename: &str, source_text: &str, diagnostics: Diagnostics) -> TransformResult {
     TransformResult {
         fatal: true,
-        errors: OxcError::from_diagnostics(filename, source_text, diagnostics),
+        errors: into_errors(filename, source_text, diagnostics),
         ..TransformResult::default()
     }
+}
+
+/// Convert diagnostics to errors whose label offsets are UTF-16 code units, like
+/// `compilationOutcomes` spans. Code frames are rendered from the UTF-8 spans first.
+fn into_errors(filename: &str, source_text: &str, diagnostics: Diagnostics) -> Vec<OxcError> {
+    let mut errors = OxcError::from_diagnostics(filename, source_text, diagnostics);
+    if errors.iter().any(|error| !error.labels.is_empty()) {
+        let span_converter = Utf8ToUtf16::new(source_text);
+        if let Some(mut converter) = span_converter.converter() {
+            for label in errors.iter_mut().flat_map(|error| &mut error.labels) {
+                converter.convert_offset(&mut label.start);
+                converter.convert_offset(&mut label.end);
+            }
+        }
+    }
+    errors
 }

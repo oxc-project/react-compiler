@@ -49,6 +49,26 @@ describe("compilation outcomes", () => {
     expect(reported.compilationOutcomes?.[2]?.reason).toBe("use no memo");
   });
 
+  it("reports diagnostic label offsets in UTF-16 code units", () => {
+    const result = transformSync("mixed.tsx", mixed, {
+      reactCompiler: { compilationMode: "all", reportDiagnostics: true },
+    });
+
+    const start = mixed.indexOf("var local");
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0].labels).toEqual([
+      { message: null, start, end: start + "var local = value;".length },
+    ]);
+
+    const source = "// 🧪\nfunction Component(";
+    const parseError = transformSync("Component.tsx", source);
+    expect(parseError.fatal).toBe(true);
+    expect(parseError.errors[0].labels[0]).toMatchObject({
+      start: source.length,
+      end: source.length,
+    });
+  });
+
   it("reports read-only analysis and keeps unsupported-syntax reasons in lint mode", () => {
     const result = transformSync("mixed.tsx", mixed, {
       reactCompiler: {
