@@ -27,6 +27,7 @@ check:
 
 test:
   cargo test --workspace --all-features
+  cargo run --locked -p frontend-poc --bin numbers
   cargo run --locked -p frontend-poc --bin configured
 
 lint:

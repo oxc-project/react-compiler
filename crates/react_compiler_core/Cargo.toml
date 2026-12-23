@@ -21,7 +21,6 @@ hmac-sha256 = { workspace = true }
 lazy-regex = { workspace = true }
 oxc_allocator = { workspace = true }
 oxc_diagnostics = { workspace = true }
-oxc_ecmascript = { workspace = true }
 oxc_index = { workspace = true }
 oxc_span = { workspace = true }
 oxc_str = { workspace = true }

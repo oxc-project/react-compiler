@@ -28,9 +28,9 @@ use std::mem::replace;
 
 use rustc_hash::FxHashMap;
 
+use super::numbers::{int32, string_to_number};
 use oxc_allocator::Allocator;
 use oxc_diagnostics::OxcDiagnostic;
-use oxc_ecmascript::{StringToNumber, ToInt32, ToUint32};
 use oxc_str::{Ident, Str};
 use oxc_syntax::identifier::is_identifier_name;
 use oxc_syntax::keyword::is_reserved_keyword;
@@ -753,42 +753,43 @@ fn evaluate_binary_op<'a>(
         },
         BinaryOperator::BitwiseOR => match (lhs, rhs) {
             (PrimitiveValue::Number(l), PrimitiveValue::Number(r)) => {
-                let result = l.value().to_int_32() | r.value().to_int_32();
+                let result = int32(l.value()) | int32(r.value());
                 Some(PrimitiveValue::Number(FloatValue::new(result as f64)))
             }
             _ => None,
         },
         BinaryOperator::BitwiseAnd => match (lhs, rhs) {
             (PrimitiveValue::Number(l), PrimitiveValue::Number(r)) => {
-                let result = l.value().to_int_32() & r.value().to_int_32();
+                let result = int32(l.value()) & int32(r.value());
                 Some(PrimitiveValue::Number(FloatValue::new(result as f64)))
             }
             _ => None,
         },
         BinaryOperator::BitwiseXOR => match (lhs, rhs) {
             (PrimitiveValue::Number(l), PrimitiveValue::Number(r)) => {
-                let result = l.value().to_int_32() ^ r.value().to_int_32();
+                let result = int32(l.value()) ^ int32(r.value());
                 Some(PrimitiveValue::Number(FloatValue::new(result as f64)))
             }
             _ => None,
         },
         BinaryOperator::ShiftLeft => match (lhs, rhs) {
             (PrimitiveValue::Number(l), PrimitiveValue::Number(r)) => {
-                let result = l.value().to_int_32() << (r.value().to_uint_32() & 0x1f);
+                let result = int32(l.value()) << (int32(r.value()).cast_unsigned() & 0x1f);
                 Some(PrimitiveValue::Number(FloatValue::new(result as f64)))
             }
             _ => None,
         },
         BinaryOperator::ShiftRight => match (lhs, rhs) {
             (PrimitiveValue::Number(l), PrimitiveValue::Number(r)) => {
-                let result = l.value().to_int_32() >> (r.value().to_uint_32() & 0x1f);
+                let result = int32(l.value()) >> (int32(r.value()).cast_unsigned() & 0x1f);
                 Some(PrimitiveValue::Number(FloatValue::new(result as f64)))
             }
             _ => None,
         },
         BinaryOperator::ShiftRightZeroFill => match (lhs, rhs) {
             (PrimitiveValue::Number(l), PrimitiveValue::Number(r)) => {
-                let result = l.value().to_uint_32() >> (r.value().to_uint_32() & 0x1f);
+                let result =
+                    int32(l.value()).cast_unsigned() >> (int32(r.value()).cast_unsigned() & 0x1f);
                 Some(PrimitiveValue::Number(FloatValue::new(result as f64)))
             }
             _ => None,
@@ -887,7 +888,7 @@ fn js_abstract_equal(lhs: &PrimitiveValue, rhs: &PrimitiveValue) -> Option<bool>
         (PrimitiveValue::Number(n), PrimitiveValue::String(s))
         | (PrimitiveValue::String(s), PrimitiveValue::Number(n)) => {
             // String is coerced to number using JS ToNumber semantics.
-            let sv = s.as_str().map_or(f64::NAN, |s| s.string_to_number());
+            let sv = s.as_str().map_or(f64::NAN, string_to_number);
             let nv = n.value();
             if nv.is_nan() || sv.is_nan() { Some(false) } else { Some(nv == sv) }
         }

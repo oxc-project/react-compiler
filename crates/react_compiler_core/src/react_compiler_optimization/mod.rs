@@ -5,6 +5,7 @@ pub mod hoist_jsx_prop_literals;
 pub mod inline_iifes;
 pub mod merge_consecutive_blocks;
 pub mod name_anonymous_functions;
+mod numbers;
 pub mod optimize_for_ssr;
 pub mod optimize_props_method_calls;
 pub mod outline_functions;
