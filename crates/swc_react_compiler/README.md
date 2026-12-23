@@ -17,5 +17,37 @@ Class bodies, standalone object methods and TypeScript namespaces are excluded
 from root discovery. Roots use a default component environment. Function-level
 bailouts are reported to the callback. Module indexing failures stop traversal.
 
-This library currently ends at HIR. The [differential runner](../../tasks/frontend-poc/)
-compares diagnostics, HIR, SSA and type inference against OXC.
+## Experimental JavaScript and JSX output
+
+`compile_components` runs the shared compiler and builds SWC nodes directly.
+Use this on a freshly parsed, resolved ES module before other transforms.
+The caller supplies the file-relative start offsets of known components.
+Selection is explicit because adding a memo cache hook to a callback or an
+ordinary utility function would be unsafe.
+
+```rust,ignore
+let report = swc_react_compiler::compile_components(
+    &mut program, file.start_pos, source, |start| components.contains(&start),
+)?;
+if report.compiled > 0 {
+    program = program.apply(resolver(unresolved_mark, top_level_mark, false));
+}
+```
+
+The input must have valid, unique source spans. Successful edits invalidate
+syntax contexts across the module, so run resolution again as shown and apply
+SWC's usual fixer before printing. The output owns its nodes. It does not need
+the lowering arena or an OXC parser. The adapter inserts a collision-free
+import from `react/compiler-runtime` only when a compiled root uses memo slots.
+It respects module and function opt-outs and skips async and generator roots. Unsupported roots keep their syntax,
+and their pending outlined helpers are discarded. Check `report.skipped` and
+`report.diagnostics` for bailouts.
+
+This API uses default component settings. It lacks automatic component and
+hook detection, plugin configuration, suppression comments, source maps and
+comment preservation. Use `lower_program` for TypeScript analysis. The output
+path does not preserve type annotations. FBT, object methods, some loop
+initializers and other unsupported forms can cause a component to be skipped.
+
+The [differential runners](../../tasks/frontend-poc/) compare HIR and native
+output against OXC.

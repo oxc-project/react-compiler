@@ -9,8 +9,9 @@
 
 use std::mem::discriminant;
 
+use crate::react_compiler_utils::DenseBitSet;
 use oxc_diagnostics::OxcDiagnostic;
-use rustc_hash::FxHashSet;
+use smallvec::SmallVec;
 
 use crate::diagnostics;
 use crate::react_compiler_hir::environment::Environment;
@@ -110,10 +111,12 @@ impl ControlFlowTarget {
 struct Context<'a, 'h> {
     ir: &'h HirFunction<'a>,
     next_schedule_id: u32,
-    emitted: FxHashSet<BlockId>,
-    scope_fallthroughs: FxHashSet<BlockId>,
-    scheduled: FxHashSet<BlockId>,
-    catch_handlers: FxHashSet<BlockId>,
+    // Block IDs are dense within a lowering environment. These sets only need
+    // membership tests, and short functions fit in the inline bit storage.
+    emitted: DenseBitSet,
+    scope_fallthroughs: DenseBitSet,
+    scheduled: DenseBitSet,
+    catch_handlers: DenseBitSet,
     control_flow_stack: Vec<ControlFlowTarget>,
 }
 
@@ -122,10 +125,10 @@ impl<'a, 'h> Context<'a, 'h> {
         Self {
             ir,
             next_schedule_id: 0,
-            emitted: FxHashSet::default(),
-            scope_fallthroughs: FxHashSet::default(),
-            scheduled: FxHashSet::default(),
-            catch_handlers: FxHashSet::default(),
+            emitted: DenseBitSet::default(),
+            scope_fallthroughs: DenseBitSet::default(),
+            scheduled: DenseBitSet::default(),
+            catch_handlers: DenseBitSet::default(),
             control_flow_stack: Vec::new(),
         }
     }
@@ -135,7 +138,7 @@ impl<'a, 'h> Context<'a, 'h> {
     }
 
     fn schedule_catch_handler(&mut self, block: BlockId) {
-        self.catch_handlers.insert(block);
+        self.catch_handlers.insert(block.index());
     }
 
     fn reachable(&self, id: BlockId) -> bool {
@@ -146,10 +149,10 @@ impl<'a, 'h> Context<'a, 'h> {
     fn schedule(&mut self, block: BlockId, target_type: &str) -> Result<u32, OxcDiagnostic> {
         let id = self.next_schedule_id;
         self.next_schedule_id += 1;
-        if self.scheduled.contains(&block) {
+        if self.scheduled.contains(block.index()) {
             return Err(diagnostics::break_block_already_scheduled(block.index()));
         }
-        self.scheduled.insert(block);
+        self.scheduled.insert(block.index());
         let target = match target_type {
             "if" => ControlFlowTarget::If { block, id },
             "switch" => ControlFlowTarget::Switch { block, id },
@@ -170,15 +173,15 @@ impl<'a, 'h> Context<'a, 'h> {
     ) -> Result<u32, OxcDiagnostic> {
         let id = self.next_schedule_id;
         self.next_schedule_id += 1;
-        self.scheduled.insert(fallthrough_block);
-        if self.scheduled.contains(&continue_block) {
+        self.scheduled.insert(fallthrough_block.index());
+        if self.scheduled.contains(continue_block.index()) {
             return Err(diagnostics::continue_block_already_scheduled(continue_block.index()));
         }
-        self.scheduled.insert(continue_block);
+        self.scheduled.insert(continue_block.index());
         let mut owns_loop = false;
         if let Some(lb) = loop_block {
-            owns_loop = !self.scheduled.contains(&lb);
-            self.scheduled.insert(lb);
+            owns_loop = !self.scheduled.contains(lb.index());
+            self.scheduled.insert(lb.index());
         }
 
         self.control_flow_stack.push(ControlFlowTarget::Loop {
@@ -200,14 +203,14 @@ impl<'a, 'h> Context<'a, 'h> {
             ControlFlowTarget::Loop { block, continue_block, loop_block, owns_loop, .. } => {
                 // TS: always removes block from scheduled for loops
                 // (ownsBlock is boolean, so `!== null` is always true)
-                self.scheduled.remove(block);
-                self.scheduled.remove(continue_block);
+                self.scheduled.remove(block.index());
+                self.scheduled.remove(continue_block.index());
                 if *owns_loop && let Some(lb) = loop_block {
-                    self.scheduled.remove(lb);
+                    self.scheduled.remove(lb.index());
                 }
             }
             _ => {
-                self.scheduled.remove(&last.block());
+                self.scheduled.remove(last.block().index());
             }
         }
         Ok(())
@@ -221,7 +224,7 @@ impl<'a, 'h> Context<'a, 'h> {
     }
 
     fn is_scheduled(&self, block: BlockId) -> bool {
-        self.scheduled.contains(&block) || self.catch_handlers.contains(&block)
+        self.scheduled.contains(block.index()) || self.catch_handlers.contains(block.index())
     }
 
     fn get_break_target(
@@ -311,7 +314,7 @@ impl<'a, 'b, 'h> Driver<'a, 'b, 'h> {
             let terminal = block.terminal.clone_in(self.env.allocator);
             let terminal_source_span = terminal.span().copied().unwrap_or_default();
 
-            if !self.cx.emitted.insert(block_id_val) {
+            if !self.cx.emitted.insert(block_id_val.index()) {
                 return Err(diagnostics::block_already_emitted(block_id_val.index()));
             }
 
@@ -327,7 +330,8 @@ impl<'a, 'b, 'h> Driver<'a, 'b, 'h> {
             }
 
             // Process terminal
-            let mut schedule_ids: Vec<u32> = Vec::new();
+            // Only switches routinely schedule more than one target.
+            let mut schedule_ids = SmallVec::<[u32; 1]>::new();
             let mut next_block: Option<BlockId> = None;
 
             match &terminal {
@@ -867,7 +871,7 @@ impl<'a, 'b, 'h> Driver<'a, 'b, 'h> {
                         if !self.cx.is_scheduled(*fallthrough) { Some(*fallthrough) } else { None };
                     if let Some(ft) = fallthrough_id {
                         schedule_ids.push(self.cx.schedule(ft, "if")?);
-                        self.cx.scope_fallthroughs.insert(ft);
+                        self.cx.scope_fallthroughs.insert(ft.index());
                     }
 
                     if self.cx.is_scheduled(*scope_block) {
@@ -891,7 +895,7 @@ impl<'a, 'b, 'h> Driver<'a, 'b, 'h> {
                         if !self.cx.is_scheduled(*fallthrough) { Some(*fallthrough) } else { None };
                     if let Some(ft) = fallthrough_id {
                         schedule_ids.push(self.cx.schedule(ft, "if")?);
-                        self.cx.scope_fallthroughs.insert(ft);
+                        self.cx.scope_fallthroughs.insert(ft.index());
                     }
 
                     if self.cx.is_scheduled(*scope_block) {
@@ -1365,7 +1369,7 @@ impl<'a, 'b, 'h> Driver<'a, 'b, 'h> {
         span: Span,
     ) -> Result<Option<ReactiveStatement<'a>>, OxcDiagnostic> {
         let (target_block, target_kind) = self.cx.get_break_target(block)?;
-        if self.cx.scope_fallthroughs.contains(&target_block) {
+        if self.cx.scope_fallthroughs.contains(target_block.index()) {
             if target_kind != ReactiveTerminalTargetKind::Implicit {
                 return Err(
                     diagnostics::invariant_expected_reactive_scope_implicitly_break_fallthrough(),

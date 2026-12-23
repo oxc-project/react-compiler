@@ -2,14 +2,14 @@
 
 A Rust port of the [React Compiler](https://github.com/react/react/tree/main/compiler) with native OXC and SWC frontends.
 
-| Path                                               | What                                                                                  |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| [react_compiler_core](crates/react_compiler_core/) | Borrowed syntax and scope interfaces, HIR, diagnostics, and the shared pass pipeline. |
-| [oxc_react_compiler](crates/oxc_react_compiler/)   | OXC lowering, compilation, linting, code generation, and the fixture corpus.          |
-| [swc_react_compiler](crates/swc_react_compiler/)   | Experimental lowering from resolved SWC programs to HIR.                              |
-| [frontend-poc](tasks/frontend-poc/)                | Differential HIR checks and frontend benchmarks.                                      |
-| `tasks/sprout/`                                    | Runtime conformance: runs fixtures before and after compilation.                      |
-| `napi/transform-react/`                            | The `oxc-transform-react` npm package.                                                |
+| Path                                               | What                                                                             |
+| -------------------------------------------------- | -------------------------------------------------------------------------------- |
+| [react_compiler_core](crates/react_compiler_core/) | Syntax and scope interfaces, HIR, passes, and shared reactive code generation.   |
+| [oxc_react_compiler](crates/oxc_react_compiler/)   | OXC lowering, compilation, linting, code generation, and the fixture corpus.     |
+| [swc_react_compiler](crates/swc_react_compiler/)   | Experimental SWC lowering and native component emission.                         |
+| [frontend-poc](tasks/frontend-poc/)                | Differential HIR and output checks, runtime smoke test, and frontend benchmarks. |
+| `tasks/sprout/`                                    | Runtime conformance: runs fixtures before and after compilation.                 |
+| `napi/transform-react/`                            | The `oxc-transform-react` npm package.                                           |
 
 ## Development
 
@@ -19,7 +19,8 @@ just test     # cargo tests, including fixture snapshots
 just sprout   # runtime conformance
 just napi     # build and test oxc-transform-react
 just ready    # fmt, check, test, lint
-cargo run --locked -p frontend-poc --bin hir  # compare OXC and SWC
+cargo run --locked -p frontend-poc --bin hir      # compare OXC and SWC lowering
+cargo run --locked -p frontend-poc --bin codegen  # compare emitted programs
 ```
 
 ## Relationship with oxc

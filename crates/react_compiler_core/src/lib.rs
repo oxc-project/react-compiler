@@ -1,5 +1,6 @@
 //! Shared HIR, lowering and React Compiler passes.
 
+pub mod codegen;
 pub mod diagnostics;
 pub mod options;
 pub mod pipeline;

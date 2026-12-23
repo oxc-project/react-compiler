@@ -13,8 +13,14 @@ and reactive scope analysis. The frontend supplies file state through
    with small, copyable handles to borrowed nodes. Supply statement, pattern and
    JSX views as needed. The generic builders specialize for each adapter.
 3. Pass the lowered function and its environment to `pipeline::run` when the
-   integration has a file context and an emitter. The OXC frontend demonstrates
-   this in [its pipeline entry point](../oxc_react_compiler/src/react_compiler/entrypoint/pipeline.rs).
+   integration has a file context and an emitter. See the [OXC pipeline entry point](../oxc_react_compiler/src/react_compiler/entrypoint/pipeline.rs).
+4. Implement [Emitter](src/codegen.rs) with the host's expression, statement,
+   statement list and temporary handle types. Call `codegen::block` for the
+   reactive function body. The generic code walks scopes and handles declarations,
+   temporaries, ordered dependencies, cache slots, invalidation and early returns.
+   The backend builds AST nodes, handles host-specific syntax and applies edits
+   to the module. OXC stores arena references and SWC stores reference-counted
+   temporary expressions. Block snapshots copy handles in either case.
 
 The core still uses OXC libraries for arena allocation, strings, spans, operators,
 diagnostics and ECMAScript conversions. HIR retains native OXC TypeScript nodes

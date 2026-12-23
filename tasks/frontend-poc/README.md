@@ -2,6 +2,27 @@
 
 This workspace member exercises both frontend libraries. The default workspace build excludes this harness and SWC. Run the following commands from the repository root.
 
+## Native output from both frontends
+
+```sh
+cargo run -p frontend-poc --locked --bin codegen
+```
+
+The [output runner](src/bin/codegen.rs) compiles 34 [focused fixtures](codegen/fixtures/)
+and 12 existing compiler fixtures with OXC and SWC independently. It selects the
+same roots explicitly and ignores comments. It applies the SWC fixer and
+printer, reparses the result with OXC, and checks syntax and bindings before
+comparing both programs under one printer. This normalization is confined to
+the test. The comparison covers
+cache checks and writes, JSX, callbacks, outlined helpers, control flow, module
+imports, explicit root selection and bailouts. The runner also executes the
+SWC output for `runtime.jsx` in Node with a small memo cache stub, checking
+cache hits, invalidation, early returns and captured values.
+
+The shared [emitter](../../crates/react_compiler_core/src/codegen.rs) uses
+static dispatch. Each adapter builds its own AST directly. See the
+[SWC API and limitations](../../crates/swc_react_compiler/README.md).
+
 ## Real HIR from SWC
 
 ```sh
@@ -39,7 +60,7 @@ The recursive scan covers 2,194 compiler fixtures. The [clean manifest](compiler
 
 All 42 modules in the fbt fixture directory completed HIR comparison, including eight with matching diagnostics. Of the 25 excluded files, 13 could not be parsed and 12 had no eligible root. No completed HIR comparison differed. The runner uses TSX for `.js` fixtures to handle embedded types, TS for `.ts`, and JSX for plain scripts with a first-line `@script` pragma. The latter lets SWC parse `with` statements for diagnostic comparison. Other compiler options use the default HIR environment.
 
-The SWC library stops after lowering. The runner continues through type inference. SWC assumes unmodified parser output with valid byte ranges and the SWC resolver applied once. Assignment targets in loop heads use the same HIR stores as ordinary assignments. The adapter follows OXC’s diagnostic paths for `var`, `with`, inline classes, accessors, computed destructuring keys, expression initializers in classic `for` loops and `finally`. For example, both frontends analyze the blocks of a `try`/`finally` for linting while declining to optimize it. A matching bailout does not imply successful lowering. Production component selection, SWC emission, type checking and runtime equivalence of SWC output are outside this comparison.
+The HIR runner uses the SWC lowering API and continues through type inference. SWC assumes unmodified parser output with valid byte ranges and the SWC resolver applied once. Assignment targets in loop heads use the same HIR stores as ordinary assignments. The adapter follows OXC’s diagnostic paths for `var`, `with`, inline classes, accessors, computed destructuring keys, expression initializers in classic `for` loops and `finally`. For example, both frontends analyze the blocks of a `try`/`finally` for linting while declining to optimize it. A matching bailout does not imply successful lowering. Production component selection, SWC emission, type checking and runtime equivalence of SWC output are outside this comparison.
 
 ## Expression microbenchmark
 
@@ -593,3 +614,79 @@ in eight fresh process pairs, alternating which ran first. Each launch used
 median paired change was −0.30% using sample medians and −0.35% using sample
 means. Seven pairs had a lower sample median for the split build. The original
 slowdown did not reproduce consistently.
+
+## Shared reactive code generation
+
+The baseline is `0b964a2`, immediately after the crate split. Both builds
+use the same OXC release harness with fat LTO and one codegen unit. Compile
+timings include parsing, semantic analysis, compilation, applying edits and
+printing. Lint runs with emission disabled. SWC is absent from both binaries.
+
+The candidate specializes reactive block traversal and memoization for each
+backend. It sorts indices into borrowed dependency paths, emits sequence
+instructions directly and saves the temporary table once per computation block.
+Preparing reactive control flow uses inline bit sets for
+block membership and inline storage for short scheduling lists.
+
+The table reports the median paired change and the middle 50% of paired
+changes. Positive numbers indicate slower runs. Each row uses 64 alternating
+pairs across eight fresh process pairs, or 128 pairs for fbt. File, rewrite
+and diagnostic counts agreed in every pair.
+
+| Workload                   | Compile | Compile middle 50% |   Lint |  Lint middle 50% |
+| -------------------------- | ------: | -----------------: | -----: | ---------------: |
+| All fixtures               |  -0.97% |   -2.52% to -0.18% | +1.65% | +0.88% to +2.57% |
+| JSX rows                   |  -0.88% |   -2.84% to +0.79% | +1.34% | -1.25% to +2.38% |
+| Callbacks                  |  -1.12% |   -1.85% to +0.46% | +1.49% | -0.25% to +3.00% |
+| Control flow               |  +0.91% |   -0.23% to +1.84% | +1.03% | -0.02% to +2.27% |
+| Destructuring and literals |  +0.51% |   -2.77% to +2.10% | +1.72% | -1.75% to +3.15% |
+| TypeScript fixtures        |  +0.92% |   -0.23% to +1.76% | +2.21% | +0.77% to +3.02% |
+| Typed JSX                  |  -1.63% |   -2.44% to -0.80% | -0.90% | -1.48% to +0.17% |
+| fbt fixtures               |  -2.19% | -10.24% to +14.20% | +0.33% | -2.80% to +4.88% |
+| Generated fbt              |  -0.69% |   -2.40% to +1.11% | -0.26% | -1.76% to +1.45% |
+
+### Pinned OXC workspace
+
+Criterion compared both builds in the OXC workspace at `d5b3bf5471`, with
+40 samples, a one-second warm-up and a three-second measurement target.
+These are sequential runs against a saved baseline. The linter measurements
+include other rules.
+
+| File                         | React Compiler | Linter |
+| ---------------------------- | -------------: | -----: |
+| `RadixUIAdoptionSection.jsx` |         -1.19% | +0.80% |
+| `react.development.js`       |         +2.78% | -0.03% |
+| `App.tsx`                    |         +0.07% | -1.02% |
+| `binder.ts`                  |         +1.77% | -0.17% |
+| `kitchen-sink.tsx`           |         -0.56% | -0.68% |
+
+To check the two largest increases, I rebuilt the checkpoint and alternated
+the two executables across eight fresh process pairs. Each launch used 30
+samples, a 0.5-second warm-up and a 1.2-second measurement target.
+
+| File                   | Paired change in sample medians | Paired change in sample means |
+| ---------------------- | ------------------------------: | ----------------------------: |
+| `react.development.js` |                          -0.02% |                        -0.05% |
+| `binder.ts`            |                          +0.23% |                        +0.20% |
+
+### Lint in isolation
+
+The main harness runs lint immediately after compiling each batch. I also
+built both revisions with the compile calls removed from `bench_frontend`
+and ran the same lint inputs across eight fresh process pairs with eight
+measured pairs each. Diagnostic counts matched.
+
+| Workload                   | Lint only |       Middle 50% |
+| -------------------------- | --------: | ---------------: |
+| All fixtures               |    -0.04% | -1.53% to +1.47% |
+| JSX rows                   |    -1.26% | -2.35% to -0.34% |
+| Callbacks                  |    -0.74% | -2.10% to +0.61% |
+| Control flow               |    -0.84% | -1.57% to -0.07% |
+| Destructuring and literals |    -3.26% | -4.81% to -1.79% |
+| TypeScript fixtures        |    +0.38% | -0.84% to +1.62% |
+| Typed JSX                  |    +0.75% | -1.31% to +2.27% |
+
+The full-fixture lint slowdown in the combined harness did not reproduce in
+isolation. These results describe whole binaries and do not isolate the cost
+of dispatch. The output comparison measures correctness. It does not measure
+SWC throughput or the cost of re-resolving the rewritten module.

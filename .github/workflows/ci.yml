@@ -35,6 +35,7 @@ jobs:
       - run: cargo check --workspace --all-targets --all-features --locked
       - run: cargo test --workspace --all-features
       - run: cargo run --locked -p frontend-poc --bin hir
+      - run: cargo run --locked -p frontend-poc --bin codegen
       - run: git diff --exit-code # Must commit everything
 
   sprout:

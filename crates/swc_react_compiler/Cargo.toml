@@ -17,6 +17,7 @@ include = ["src/**/*", "LICENSE", "README.md"]
 doctest = false
 
 [dependencies]
+rustc-hash = { workspace = true }
 swc_atoms = { workspace = true }
 react_compiler_core = { workspace = true, features = ["external_syntax"] }
 oxc_allocator = { workspace = true }

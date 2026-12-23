@@ -1,5 +1,7 @@
-//! Lower a resolved SWC program directly into React Compiler HIR.
+//! Native SWC lowering and experimental component emission.
 mod aggregates;
+mod codegen;
+mod compile;
 mod functions;
 mod jsx;
 mod patterns;
@@ -7,6 +9,8 @@ mod scopes;
 mod statements;
 mod syntax;
 mod typescript;
+
+pub use compile::{CompileReport, compile_components};
 
 use oxc_allocator::Allocator;
 use oxc_diagnostics::OxcDiagnostic;
@@ -90,14 +94,20 @@ impl Visit for ModuleBindings<'_, '_> {
     }
 }
 
-struct ModuleRoots<'a, F> {
+struct ModuleRoots<'a, F, S> {
     scopes: SwcScopes<'a>,
     base: u32,
     visit: F,
+    select: S,
 }
 
-impl<F: for<'a> FnMut(u32, Context<'a>, LowerInnerResult<'a>)> ModuleRoots<'_, F> {
+impl<F: for<'a> FnMut(u32, Context<'a>, LowerInnerResult<'a>), S: FnMut(u32) -> bool>
+    ModuleRoots<'_, F, S>
+{
     fn root(&mut self, root: Root<'_>, start: u32) {
+        if !(self.select)(start - self.base) {
+            return;
+        }
         let (scopes, base) = (&mut self.scopes, self.base);
         let allocator = Allocator::default();
         let mut ctx = Context::new(&allocator);
@@ -121,7 +131,9 @@ impl<F: for<'a> FnMut(u32, Context<'a>, LowerInnerResult<'a>)> ModuleRoots<'_, F
 
 // A top-level statement can contain a root in its condition, initializer
 // or body. Stop at each function, including callbacks and IIFEs.
-impl<F: for<'a> FnMut(u32, Context<'a>, LowerInnerResult<'a>)> Visit for ModuleRoots<'_, F> {
+impl<F: for<'a> FnMut(u32, Context<'a>, LowerInnerResult<'a>), S: FnMut(u32) -> bool> Visit
+    for ModuleRoots<'_, F, S>
+{
     fn visit_class(&mut self, _: &swc::Class) {}
     fn visit_ts_module_decl(&mut self, _: &swc::TsModuleDecl) {}
     fn visit_method_prop(&mut self, _: &swc::MethodProp) {}
@@ -158,6 +170,16 @@ pub fn lower_program(
     source: &str,
     visit: impl for<'a> FnMut(u32, Context<'a>, LowerInnerResult<'a>),
 ) -> Result<(), OxcDiagnostic> {
+    lower_selected(program, base, source, |_| true, visit)
+}
+
+fn lower_selected(
+    program: &swc::Program,
+    base: swc_common::BytePos,
+    source: &str,
+    select: impl FnMut(u32) -> bool,
+    visit: impl for<'a> FnMut(u32, Context<'a>, LowerInnerResult<'a>),
+) -> Result<(), OxcDiagnostic> {
     use swc::{ModuleDecl as M, ModuleItem};
     let mut scopes = SwcScopes::new(source);
     if let swc::Program::Module(module) = program {
@@ -179,6 +201,6 @@ pub fn lower_program(
         return Err(OxcDiagnostic::error(error));
     }
 
-    program.visit_with(&mut ModuleRoots { scopes, base: base.0, visit });
+    program.visit_with(&mut ModuleRoots { scopes, base: base.0, select, visit });
     Ok(())
 }
