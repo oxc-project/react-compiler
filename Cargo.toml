@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "napi/transform-react", "tasks/sprout"]
+members = ["crates/*", "napi/transform-react", "tasks/frontend-poc", "tasks/sprout"]
+# Keep the normal OXC build independent of SWC and the comparison harness.
+default-members = ["crates/oxc_react_compiler", "napi/transform-react", "tasks/sprout"]
 
 [workspace.package]
 authors = ["Boshen <boshenc@gmail.com>", "Oxc contributors"]
@@ -123,7 +125,16 @@ unused_dependencies = "allow"
 unused_workspace_dependencies = "allow"
 
 [workspace.dependencies]
+react_compiler_core = { path = "crates/react_compiler_core", version = "0.163.0" }
 oxc_react_compiler = { path = "crates/oxc_react_compiler" }
+swc_react_compiler = { path = "crates/swc_react_compiler" }
+
+swc_atoms = "11"
+swc_common = "28"
+swc_ecma_ast = "31"
+swc_ecma_visit = "31"
+swc_ecma_transforms_base = "52"
+swc_ecma_parser = { version = "48", default-features = false, features = ["typescript"] }
 
 # Oxc crates, pinned to the commit in `oxc-version` (keep them in sync; see `just sync-from-oxc`).
 # For local development against an oxc checkout, see `.cargo/config.toml.example`.

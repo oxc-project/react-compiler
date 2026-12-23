@@ -2,8 +2,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# The synced directory has the same path in both repos.
-PREFIX="crates/oxc_react_compiler"
+# Only the core and OXC adapter are mirrored. Keep SWC dependencies local.
+PREFIXES=(crates/react_compiler_core crates/oxc_react_compiler)
 # Main oxc checkout; only used to own the sync worktree.
 OXC_DIR="${OXC_DIR:-$ROOT/../oxc}"
 # Dedicated oxc worktree for syncing, so the main oxc checkout is never touched.

@@ -39,11 +39,7 @@ pub enum FunctionCompilationOutcomeKind {
     Analyzed,
 }
 
-pub enum FunctionCompile<'a> {
-    Compiled(CodegenFunction<'a>),
-    Skipped(&'static str),
-    Analyzed,
-}
+pub type FunctionCompile<'a> = react_compiler_core::pipeline::FunctionResult<CodegenFunction<'a>>;
 
 /// Codegen output for a single compiled function.
 ///

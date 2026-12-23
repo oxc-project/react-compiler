@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Pull changes made to crates/oxc_react_compiler inside oxc into this repo.
+# Pull changes to the shared core and OXC adapter inside oxc into this repo.
 #
 #   scripts/sync-from-oxc.sh [oxc-rev]     (default: oxc main)
 #
-# Replays every oxc commit in `$(cat oxc-version)..<oxc-rev>` that touched the crate as
+# Replays every oxc commit in `$(cat oxc-version)..<oxc-rev>` that touched either crate as
 # its own commit (author, date and message preserved, plus an `Oxc-Commit:` trailer),
 # skipping oxc commits that were themselves syncs from this repo. Then bumps
 # `oxc-version` and the oxc git dependency rev to <oxc-rev>.
@@ -24,14 +24,14 @@ PATCHES="$(mktemp -d)"
 trap 'rm -rf "$PATCHES"' EXIT
 
 n=0
-for c in $(git -C "$SYNC_DIR" rev-list --reverse --no-merges "$FROM..$TO" -- "$PREFIX"); do
+for c in $(git -C "$SYNC_DIR" rev-list --reverse --no-merges "$FROM..$TO" -- "${PREFIXES[@]}"); do
   if git -C "$SYNC_DIR" log -1 --format=%s "$c" | grep -qF "$TO_OXC_MARKER"; then
     echo "skip  $(git -C "$SYNC_DIR" log -1 --format='%h %s' "$c")"
     continue
   fi
   n=$((n + 1))
   file="$PATCHES/$(printf '%04d' "$n").patch"
-  git -C "$SYNC_DIR" format-patch --quiet --stdout -1 "$c" -- "$PREFIX" > "$file"
+  git -C "$SYNC_DIR" format-patch --quiet --stdout -1 "$c" -- "${PREFIXES[@]}" > "$file"
   # Add the trailer just before the `---` that ends the commit message.
   awk -v t="$FROM_OXC_TRAILER: $c" '!done && /^---$/ { print ""; print t; done = 1 } { print }' \
     "$file" > "$file.tmp" && mv "$file.tmp" "$file"

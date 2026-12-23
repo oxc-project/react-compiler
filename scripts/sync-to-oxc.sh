@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Push changes made to crates/oxc_react_compiler in this repo into an oxc branch.
+# Push changes to the shared core and OXC adapter in this repo into an oxc branch.
 #
 #   scripts/sync-to-oxc.sh [base]
 #
@@ -31,12 +31,12 @@ PATCHES="$(mktemp -d)"
 trap 'rm -rf "$PATCHES"' EXIT
 
 n=0
-for c in $(git -C "$ROOT" rev-list --reverse --no-merges "$BASE..HEAD" -- "$PREFIX"); do
+for c in $(git -C "$ROOT" rev-list --reverse --no-merges "$BASE..HEAD" -- "${PREFIXES[@]}"); do
   if git -C "$ROOT" log -1 --format=%B "$c" | grep -q "^$FROM_OXC_TRAILER:"; then
     continue
   fi
   n=$((n + 1))
-  git -C "$ROOT" format-patch --quiet --stdout -1 "$c" -- "$PREFIX" > "$PATCHES/$(printf '%04d' "$n").patch"
+  git -C "$ROOT" format-patch --quiet --stdout -1 "$c" -- "${PREFIXES[@]}" > "$PATCHES/$(printf '%04d' "$n").patch"
   echo "apply $(git -C "$ROOT" log -1 --format='%h %s' "$c")"
 done
 
@@ -47,6 +47,21 @@ fi
 
 git -C "$SYNC_DIR" checkout --quiet -B "$BRANCH" "$OXC_REMOTE/main"
 git -C "$SYNC_DIR" am --3way --keep-cr "$PATCHES"/*.patch
+
+# The workspace manifests differ, so patches only cover the two crates.
+# Register the core alongside the adapter on the first sync after the split.
+if [ -f "$SYNC_DIR/crates/react_compiler_core/Cargo.toml" ] &&
+  ! grep -q '^react_compiler_core =' "$SYNC_DIR/Cargo.toml"; then
+  awk '/^oxc_react_compiler =/ {
+    dep = $0
+    sub(/ *#.*/, "", dep)
+    gsub(/oxc_react_compiler/, "react_compiler_core", dep)
+    print dep
+  } { print }' "$SYNC_DIR/Cargo.toml" > "$PATCHES/Cargo.toml"
+  cp "$PATCHES/Cargo.toml" "$SYNC_DIR/Cargo.toml"
+  (cd "$SYNC_DIR" && cargo tree -p oxc_react_compiler --depth 0)
+  git -C "$SYNC_DIR" commit --quiet -m "chore: register react_compiler_core in the workspace" -- Cargo.toml Cargo.lock
+fi
 
 cat <<MSG
 

@@ -1,0 +1,32 @@
+[package]
+name = "swc_react_compiler"
+version = "0.163.0"
+publish = false
+authors.workspace = true
+categories.workspace = true
+edition.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "SWC frontend for React Compiler"
+include = ["src/**/*", "LICENSE", "README.md"]
+
+[lib]
+doctest = false
+
+[dependencies]
+swc_atoms = { workspace = true }
+react_compiler_core = { workspace = true, features = ["external_syntax"] }
+oxc_allocator = { workspace = true }
+oxc_diagnostics = { workspace = true }
+oxc_span = { workspace = true }
+oxc_str = { workspace = true }
+oxc_syntax = { workspace = true }
+swc_common = { workspace = true }
+swc_ecma_ast = { workspace = true }
+swc_ecma_visit = { workspace = true }
+
+[lints.clippy]
+result_large_err = "allow"

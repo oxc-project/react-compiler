@@ -1,19 +1,11 @@
 use oxc_allocator::Allocator;
 
-mod diagnostics;
-mod options;
+mod react_compiler;
+mod react_compiler_lowering;
+mod react_compiler_reactive_scopes;
 mod scope;
 
-mod react_compiler;
-mod react_compiler_hir;
-mod react_compiler_inference;
-mod react_compiler_lowering;
-mod react_compiler_optimization;
-mod react_compiler_reactive_scopes;
-mod react_compiler_ssa;
-mod react_compiler_typeinference;
-mod react_compiler_utils;
-mod react_compiler_validation;
+use react_compiler_core::{diagnostics, options, react_compiler_hir, react_compiler_utils};
 
 use crate::react_compiler::entrypoint::imports::{
     get_react_compiler_runtime_module, has_memo_cache_function_import, validate_restricted_imports,
@@ -26,7 +18,7 @@ pub use crate::react_compiler::entrypoint::compile_result::{
 };
 pub use crate::react_compiler::entrypoint::program::{CompileOutput, react_wrapper_callee_name};
 
-// Re-exported so integrations needn't depend on the upstream `react_compiler` crates.
+// Re-export the core configuration types for existing OXC integrations.
 pub use crate::options::{
     CompilationMode, CompilerOutputMode, CompilerTarget, DynamicGatingConfig, GatingConfig,
     PanicThreshold, PluginOptions,
@@ -159,4 +151,11 @@ pub fn lint<'a>(
         };
     let diagnostics = diagnostics.into_vec().into_iter().map(diagnostics::categorize).collect();
     LintResult { diagnostics, fatal }
+}
+
+/// Entry point for differential HIR checks.
+#[cfg(feature = "experimental_frontend")]
+pub mod experimental_frontend {
+    pub use crate::react_compiler_lowering::{FunctionNode, lower};
+    pub use crate::scope::ScopeResolver;
 }

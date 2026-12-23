@@ -43,6 +43,7 @@ use super::suppression::find_program_suppressions;
 use super::suppression::suppressions_to_diagnostics;
 use crate::options::{
     CompilationMode, CompilerOutputMode, GatingConfig, PanicThreshold, PluginOptions,
+    find_directive_disabling_memoization,
 };
 use oxc_str::{Ident, Str};
 
@@ -55,9 +56,6 @@ const DEFAULT_ESLINT_SUPPRESSIONS: &[&str] =
 
 /// Directives that opt a function into memoization
 const OPT_IN_DIRECTIVES: &[&str] = &["use forget", "use memo"];
-
-/// Directives that opt a function out of memoization
-const OPT_OUT_DIRECTIVES: &[&str] = &["use no forget", "use no memo"];
 
 // -----------------------------------------------------------------------
 // Internal types
@@ -114,18 +112,6 @@ fn try_find_directive_enabling_memoization<'a>(
         Ok(Some(result)) => Ok(Some(result.directive)),
         Ok(None) => Ok(None),
         Err(e) => Err(e),
-    }
-}
-
-/// Check if any opt-out directive is present in the given directives.
-pub(crate) fn find_directive_disabling_memoization<'a>(
-    mut directives: impl Iterator<Item = &'a str>,
-    custom_opt_out_directives: Option<&[String]>,
-) -> Option<&'a str> {
-    if let Some(custom_directives) = custom_opt_out_directives {
-        directives.find(|d| custom_directives.iter().any(|c| c == d))
-    } else {
-        directives.find(|d| OPT_OUT_DIRECTIVES.contains(d))
     }
 }
 

@@ -1,0 +1,47 @@
+[package]
+name = "react_compiler_core"
+version = "0.163.0"
+publish = true
+authors.workspace = true
+categories.workspace = true
+edition.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Shared React Compiler HIR, lowering, analysis and optimization passes"
+include = ["src/**/*", "LICENSE", "README.md"]
+
+[lib]
+doctest = false
+
+[features]
+# Preserve foreign TypeScript syntax by source range for alternate frontends.
+external_syntax = []
+
+[dependencies]
+lazy-regex = { workspace = true }
+oxc_allocator = { workspace = true }
+oxc_ast = { workspace = true }
+oxc_diagnostics = { workspace = true }
+oxc_ecmascript = { workspace = true }
+oxc_index = { workspace = true }
+oxc_span = { workspace = true }
+oxc_str = { workspace = true }
+oxc_syntax = { workspace = true, features = ["to_js_string"] }
+
+indexmap = { workspace = true }
+rustc-hash = { workspace = true }
+cow-utils = { workspace = true }
+smallvec = { workspace = true }
+
+[lints.clippy]
+result_large_err = "allow" # `Result<T, OxcDiagnostic>` everywhere; same trade-off as the workspace allow
+
+# The vendored modules' doc comments reference types like `Vec<PatternLike>`
+# without backticks; relax rustdoc for them rather than editing upstream code.
+[lints.rustdoc]
+broken_intra_doc_links = "allow"
+invalid_html_tags = "allow"
+bare_urls = "allow"

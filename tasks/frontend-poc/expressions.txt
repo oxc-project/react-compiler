@@ -1,0 +1,37 @@
+# arithmetic
+amount
+price * count + tax
+(left + right) * (width - padding * 2)
+amount / 100 + offset
+a + b + c + d + e + f + g + h
+x === y
+π * radius * radius
+
+# members
+props.user.name
+state.rows[index].label
+items[i + 1].data[key]
+config.theme.palette.primary.main
+items[keys[index]].price * state.count
+x.y.z.a.b.c.d.e.f
+
+# calls
+useState(0)
+format(user.name, getLocale())
+client.users.fetch(id, headers)
+items.map(render).filter(visible)
+Math.max(width - offset, 0) * scale
+getStore().actions[key](payload, notify(done))
+combine(a, b, c, d, e, f, g, h)
+
+# optional
+input?.[key()]?.(arg())
+(input?.method)(value)
+state?.user.profile?.name
+handlers[index]?.(event)
+getClient()?.request(url)?.result
+items?.[i + 1].action?.(getValue(data?.id))
+(a?.b).c
+compute(x?.y, z?.[k]) + 1
+obj?.method().field
+x?.[y?.key]?.z

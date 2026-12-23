@@ -10,9 +10,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{ImportDeclarationSpecifier, Program, Statement};
-use oxc_str::{Ident, IdentHashSet, format_ident};
+use oxc_str::{Ident, format_ident};
 
 use crate::diagnostics;
+use crate::react_compiler_hir::environment::UidTable;
 use crate::scope::ScopeResolver;
 
 use oxc_diagnostics::Diagnostics;
@@ -26,15 +27,6 @@ use crate::options::{CompilerTarget, PluginOptions};
 pub struct NonLocalImportSpecifier<'a> {
     pub name: Ident<'a>,
     pub imported: Ident<'a>,
-}
-
-/// Program-wide UID collision state moved out of [`ProgramContext`] during
-/// `compile_fn` so `Environment` can borrow it immutably with zero cloning while
-/// `ProgramContext` remains mutably available for diagnostics.
-#[derive(Default)]
-pub struct UidTable<'a> {
-    pub known_referenced_names: IdentHashSet<'a>,
-    pub next_counters: FxHashMap<String, u32>,
 }
 
 /// Context for the program being compiled.

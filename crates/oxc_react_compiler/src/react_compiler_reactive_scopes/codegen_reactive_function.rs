@@ -53,14 +53,14 @@ use crate::scope::ScopeResolver;
 use oxc_diagnostics::OxcDiagnostic;
 use oxc_span::{GetSpan, GetSpanMut, Span};
 
-use crate::react_compiler_reactive_scopes::build_reactive_function::build_reactive_function;
+use crate::react_compiler_reactive_scopes::build_reactive_function;
 use crate::react_compiler_reactive_scopes::outline_captured_closures::{
     ClosureOutlinePlan, is_static_outlineable_method_key, plan_captured_closure_outlining,
 };
-use crate::react_compiler_reactive_scopes::prune_hoisted_contexts::prune_hoisted_contexts;
-use crate::react_compiler_reactive_scopes::prune_unused_labels::prune_unused_labels;
-use crate::react_compiler_reactive_scopes::prune_unused_lvalues::prune_unused_lvalues;
-use crate::react_compiler_reactive_scopes::rename_variables::rename_variables;
+use crate::react_compiler_reactive_scopes::prune_hoisted_contexts;
+use crate::react_compiler_reactive_scopes::prune_unused_labels;
+use crate::react_compiler_reactive_scopes::prune_unused_lvalues;
+use crate::react_compiler_reactive_scopes::rename_variables;
 
 // =============================================================================
 // Public API
@@ -1664,7 +1664,15 @@ fn ox_codegen_instruction_nullable<'a>(
                 )));
             }
             InstructionValue::TSEnumDeclaration { declaration, .. } => {
-                let declaration = ox_reemit_ts_enum_declaration(cx, declaration);
+                use crate::react_compiler_hir::PreservedEnum;
+                let declaration = match declaration {
+                    PreservedEnum::Oxc(node) => ox_reemit_ts_enum_declaration(cx, node),
+                    _ => {
+                        return Err(OxcDiagnostic::error(
+                            "OXC code generation requires a native enum declaration",
+                        ));
+                    }
+                };
                 return Ok(Some(oxc::Statement::TSEnumDeclaration(oxc_allocator::Box::new_in(
                     declaration,
                     &cx.ast,
@@ -2480,6 +2488,11 @@ fn ox_codegen_base_instruction_value<'a>(
                     ox_reemit_ts_type(cx, ta),
                     &cx.ast,
                 ),
+                _ => {
+                    return Err(OxcDiagnostic::error(
+                        "OXC code generation requires a native type annotation",
+                    ));
+                }
             };
             Ok(OxValue::Expression(wrapped))
         }

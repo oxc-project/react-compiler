@@ -1,12 +1,15 @@
 # React Compiler for Oxc
 
-A Rust port of the [React Compiler](https://github.com/react/react/tree/main/compiler) built on the [Oxc](https://github.com/oxc-project/oxc) AST.
+A Rust port of the [React Compiler](https://github.com/react/react/tree/main/compiler) with native OXC and SWC frontends.
 
-| Path                         | What                                                                       |
-| ---------------------------- | -------------------------------------------------------------------------- |
-| `crates/oxc_react_compiler/` | The compiler crate (`compile` and `lint`) and its fixture/snapshot corpus. |
-| `tasks/sprout/`              | Runtime conformance: runs fixtures before and after compilation.           |
-| `napi/transform-react/`      | The `oxc-transform-react` npm package.                                     |
+| Path                                               | What                                                                                  |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| [react_compiler_core](crates/react_compiler_core/) | Borrowed syntax and scope interfaces, HIR, diagnostics, and the shared pass pipeline. |
+| [oxc_react_compiler](crates/oxc_react_compiler/)   | OXC lowering, compilation, linting, code generation, and the fixture corpus.          |
+| [swc_react_compiler](crates/swc_react_compiler/)   | Experimental lowering from resolved SWC programs to HIR.                              |
+| [frontend-poc](tasks/frontend-poc/)                | Differential HIR checks and frontend benchmarks.                                      |
+| `tasks/sprout/`                                    | Runtime conformance: runs fixtures before and after compilation.                      |
+| `napi/transform-react/`                            | The `oxc-transform-react` npm package.                                                |
 
 ## Development
 
@@ -16,12 +19,15 @@ just test     # cargo tests, including fixture snapshots
 just sprout   # runtime conformance
 just napi     # build and test oxc-transform-react
 just ready    # fmt, check, test, lint
+cargo run --locked -p frontend-poc --bin hir  # compare OXC and SWC
 ```
 
 ## Relationship with oxc
 
-Oxlint's React rules use this compiler, and the compiler uses the oxc AST. So oxc keeps a copy of
-`crates/oxc_react_compiler/` at the same path, the same way `rust-lang/rust` keeps a copy of Clippy.
+Oxlint's React rules use the OXC frontend. The oxc workspace mirrors
+`crates/react_compiler_core/` and `crates/oxc_react_compiler/` at the same paths.
+The SWC adapter and parity runner stay here. Use `cargo build -p swc_react_compiler`
+to build the SWC frontend on its own. Default builds keep the OXC dependency set.
 
 - **This repo is the source of truth.** Make compiler changes here.
 - It builds against oxc as a git dependency pinned to the commit in [`oxc-version`](./oxc-version).
@@ -38,7 +44,7 @@ just sync-from-oxc            # up to oxc main
 just sync-from-oxc <oxc-sha>  # up to a specific commit
 ```
 
-This replays each oxc commit that touched `crates/oxc_react_compiler/` since `oxc-version`, with
+This replays each oxc commit that touched either mirrored crate since `oxc-version`, with
 the original author and message plus an `Oxc-Commit:` trailer. It skips oxc commits that were
 syncs from this repo, then bumps `oxc-version` and the git dependency rev.
 
@@ -48,7 +54,7 @@ syncs from this repo, then bumps `oxc-version` and the git dependency rev.
 just sync-to-oxc
 ```
 
-This replays this repo's commits to `crates/oxc_react_compiler/` since the last sync (found from
+This replays this repo's commits to both mirrored crates since the last sync (found from
 the newest oxc commit titled `... sync from react-compiler@<sha>`) onto a new branch in
 `../oxc-sync`. Commits that came from oxc are skipped. Build and test there, then open an oxc PR
 titled `chore(react_compiler): sync from react-compiler@<sha>` as printed by the script.
