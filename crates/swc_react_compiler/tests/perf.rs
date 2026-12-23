@@ -10,7 +10,7 @@ static GLOBAL: CountingAlloc = CountingAlloc;
 
 react_compiler_test_support::allocation_tests!(compile_measured);
 
-fn compile_measured(
+fn compile_measured<const REWRITE: bool>(
     source: &str,
     ty: SourceType,
     options: PluginOptions,
@@ -27,8 +27,9 @@ fn compile_measured(
             )
         });
         let report = result.unwrap();
+        assert_eq!(report.compiled > 0, REWRITE, "{:?}", report.diagnostics);
         assert!(
-            report.compiled > 0 && !report.fatal && report.diagnostics.is_empty(),
+            !report.fatal && report.diagnostics.is_empty(),
             "unexpected result: {:?}",
             report.diagnostics
         );

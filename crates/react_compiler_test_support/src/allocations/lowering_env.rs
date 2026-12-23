@@ -37,3 +37,34 @@ pub fn perf_multi_component_linear_lowering_scaling(compile: super::Compile) {
         m_large.heap_bytes,
     );
 }
+
+/// Even files with many bindings should skip all per-file compiler setup.
+pub fn perf_no_react(compile: super::Compile) {
+    let _lock = SERIAL_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut source = String::new();
+    for count in [1, 100] {
+        source.clear();
+        for i in 0..count {
+            writeln!(source, "export function add{i}(x: number, y: number) {{ return x + y; }}")
+                .unwrap();
+        }
+        let metrics = compile(&source, SourceType::ts(), PluginOptions::default());
+        assert_eq!(metrics.heap_ops, 0, "unexpected setup for {count} functions: {metrics:?}");
+    }
+}
+
+/// A linear scaling test alone cannot detect a fresh arena per root.
+pub fn perf_many_components(compile: super::Compile) {
+    let _lock = SERIAL_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut source = String::new();
+    for i in 0..100 {
+        writeln!(source, "export function Card{i}(props) {{ return <div>{{props.value}}</div>; }}")
+            .unwrap();
+    }
+    let ty = SourceType::tsx();
+    compile(&source, ty, PluginOptions::default());
+    let metrics = compile(&source, ty, PluginOptions::default());
+    // Warm 64-bit builds allocate ~2.2 MB (OXC) and ~2.7 MB (SWC).
+    // Recreating the SWC workspace for every root pushes this past 4.6 MB.
+    assert!(metrics.heap_bytes < 3_500_000, "excessive allocation for 100 roots: {metrics:?}");
+}

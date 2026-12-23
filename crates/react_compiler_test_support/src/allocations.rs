@@ -121,7 +121,9 @@ pub use aliasing_ranges::perf_loop_mutations_aliasing_effects_linear_scaling;
 pub use aliasing_ranges::perf_sibling_async_closures_linear_scaling;
 
 mod lowering_env;
-pub use lowering_env::perf_multi_component_linear_lowering_scaling;
+pub use lowering_env::{
+    perf_many_components, perf_multi_component_linear_lowering_scaling, perf_no_react,
+};
 
 mod scopes_deps_promote;
 pub use scopes_deps_promote::perf_optional_member_chain_fixpoint_converges_fast;
@@ -137,10 +139,12 @@ pub use types_validators::perf_deep_ternary_linear_type_inference_scaling;
 
 #[macro_export]
 macro_rules! allocation_tests {
-    ($adapter:path) => {
+    ($adapter:ident) => {
+        $crate::register_tests!(allocations, $adapter::<false>, perf_no_react);
         $crate::register_tests!(
             allocations,
-            $adapter,
+            $adapter::<true>,
+            perf_many_components,
             perf_loop_mutations_aliasing_effects_linear_scaling,
             perf_sibling_async_closures_linear_scaling,
             perf_aliasing_ranges_chained_mutations_linear_scaling,

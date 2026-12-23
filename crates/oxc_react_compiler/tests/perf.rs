@@ -10,7 +10,11 @@ static GLOBAL: CountingAlloc = CountingAlloc;
 
 react_compiler_test_support::allocation_tests!(compile_measured);
 
-fn compile_measured(source: &str, source_type: SourceType, options: PluginOptions) -> AllocMetrics {
+fn compile_measured<const REWRITE: bool>(
+    source: &str,
+    source_type: SourceType,
+    options: PluginOptions,
+) -> AllocMetrics {
     let allocator = Allocator::new_in_parent(&SYSTEM);
     let parsed = Source::from_str(source, source_type, &allocator).parse();
     assert!(
@@ -22,14 +26,12 @@ fn compile_measured(source: &str, source_type: SourceType, options: PluginOption
 
     let (result, metrics) = count(|| compile(&parsed.program, &semantic, &allocator, options));
     match result {
-        CompileResult::Success { output: Some(_), diagnostics } => {
+        CompileResult::Success { output, diagnostics } => {
+            assert_eq!(output.is_some(), REWRITE);
             assert!(
                 diagnostics.is_empty(),
                 "perf fixture compiled with unexpected diagnostics: {diagnostics:?}"
             );
-        }
-        CompileResult::Success { output: None, diagnostics } => {
-            panic!("perf fixture did not rewrite (diagnostics: {diagnostics:?})");
         }
         CompileResult::Fatal { diagnostics } => {
             panic!("perf fixture failed compilation: {diagnostics:?}");
