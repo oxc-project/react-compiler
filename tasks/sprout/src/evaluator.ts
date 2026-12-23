@@ -48,6 +48,8 @@ const { window: testWindow } = new JSDOM(undefined);
 (globalThis as any).window = testWindow.window;
 (globalThis as any).React = React;
 (globalThis as any).render = render;
+// The instrumentation pragma uses DEV as its global feature flag.
+(globalThis as any).DEV = true;
 initFbt();
 
 (globalThis as any).placeholderFn = function (..._args: Array<any>) {

@@ -9,8 +9,9 @@ use oxc_react_compiler::{CompileResult, compile};
 use oxc_semantic::SemanticBuilder;
 use serde::{Deserialize, Serialize};
 
-#[path = "../../../crates/oxc_react_compiler/tests/common/mod.rs"]
-mod fixture;
+use react_compiler_test_support::fixture;
+#[cfg(feature = "swc")]
+mod swc;
 
 #[derive(Deserialize, Serialize)]
 struct Input {
@@ -26,9 +27,9 @@ struct Output {
     diagnostics: Vec<String>,
 }
 
-fn transform(input: Input) -> Output {
+fn transform(input: Input, defaults: bool) -> Output {
     let allocator = Allocator::default();
-    let (source_type, options) = fixture::parse_pragma(&input.source);
+    let (source_type, options) = fixture::parse_pragma_with_defaults(&input.source, defaults);
     let parsed = Source::from_str(&input.source, source_type, &allocator).parse();
     let mut program = parsed.program;
     let mut diagnostics = parsed.diagnostics;
@@ -59,11 +60,32 @@ fn transform(input: Input) -> Output {
 }
 
 fn run() -> io::Result<()> {
+    let transform = match std::env::args().nth(1).as_deref() {
+        None | Some("oxc") => transform,
+        #[cfg(feature = "swc")]
+        Some("swc") => swc::transform,
+        Some(other) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown backend {other}"),
+            ));
+        }
+    };
+    let defaults = match std::env::args().nth(2).as_deref() {
+        None | Some("fixture") => false,
+        Some("default") => true,
+        Some(other) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown mode {other}"),
+            ));
+        }
+    };
     let stdout = io::stdout();
     let mut stdout = stdout.lock();
     for line in io::stdin().lock().lines() {
         let input = serde_json::from_str(&line?)?;
-        serde_json::to_writer(&mut stdout, &transform(input))?;
+        serde_json::to_writer(&mut stdout, &transform(input, defaults))?;
         writeln!(stdout)?;
     }
     Ok(())

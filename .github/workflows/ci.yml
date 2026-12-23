@@ -27,7 +27,14 @@ jobs:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: oxc-project/setup-node@f46a72f95efdc55273fcd042d61c84e723b2892c # v1.4.1
       - run: cargo check --workspace --all-targets --all-features --locked
-      - run: cargo test --workspace --all-features
+      - run: cargo test --workspace --all-features --locked
+      - name: Check standalone SWC dependencies
+        run: |
+          cargo check --locked -p swc_react_compiler
+          tree=$(cargo tree --locked -p swc_react_compiler --edges normal --prefix none)
+          if grep -E '^oxc_(ast|parser|semantic|codegen) ' <<< "$tree"; then
+            exit 1
+          fi
       - run: git diff --exit-code # Must commit everything
 
   sprout:

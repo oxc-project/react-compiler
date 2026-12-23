@@ -48,7 +48,7 @@ Add fixtures only; do not add Rust unit tests or inline linter `Tester` cases.
 - Snapshots are Oxc's golden output; never edit them by hand, and review them with the `insta-snapshots` skill
 - Executable fixtures must export a usable `FIXTURE_ENTRYPOINT` with real inputs for `just sprout` (react-compiler repo), which compares original and compiled runtime behavior; missing entrypoints and `TodoAdd` placeholders fail CI
 - Cover unchanged and changed inputs with `sequentialRenders` when a fixture exercises memoization across renders
-- Keep snapshot and Sprout pragma configuration together in `tests/common/mod.rs`; document concrete snapshot-only runtime limitations in `tasks/sprout/src/exclusions.ts` (react-compiler repo)
+- Keep snapshot and Sprout pragma configuration together in `../react_compiler_test_support/src/fixture.rs`; document concrete snapshot-only runtime limitations in `tasks/sprout/src/exclusions.ts` (react-compiler repo)
 
 ## Lint mode and Oxlint
 

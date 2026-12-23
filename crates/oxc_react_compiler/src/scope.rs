@@ -1,113 +1,91 @@
-use std::{
-    hash::{Hash, Hasher},
-    sync::OnceLock,
-};
-
-use rustc_hash::FxHasher;
-use smallvec::SmallVec;
+use std::hash::{Hash, Hasher};
+use std::sync::OnceLock;
 
 use oxc_allocator::Allocator;
-use oxc_ast::{
-    AstKind,
-    ast::{
-        ArrayPatternElement, BindingIdentifier, BindingPattern, IdentifierReference,
-        ImportDeclaration,
-    },
+use oxc_ast::AstKind;
+use oxc_ast::ast::{
+    ArrayPatternElement, BindingIdentifier, BindingPattern, IdentifierReference, ImportDeclaration,
 };
 use oxc_semantic::{AstNodes, NodeId, Scoping, Semantic};
 use oxc_span::{GetSpan, Span};
 use oxc_str::{Ident, Str};
-use oxc_syntax::{scope::ScopeFlags, symbol::SymbolFlags};
+use oxc_syntax::scope::ScopeFlags;
+use oxc_syntax::symbol::SymbolFlags;
+use rustc_hash::FxHasher;
+use smallvec::SmallVec;
 
-pub use oxc_syntax::{reference::ReferenceId, scope::ScopeId, symbol::SymbolId};
+pub use react_compiler_core::scope::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScopeKind {
-    Program,
-    Function,
-    Block,
-    For,
-    Class,
-    Switch,
-    Catch,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BindingKind {
-    Var,
-    Let,
-    Const,
-    Param,
-    /// Import bindings (import declarations).
-    Module,
-    /// Function declarations (hoisted).
-    Hoisted,
-    /// Other local bindings (class declarations, etc.).
-    Local,
-    /// Binding kind not recognized by the serializer.
-    Unknown,
-}
-
-/// The kind of a binding's declaration AST node, using Babel's node type
-/// names. Interfaces and other unlisted declarations are `Unknown`, matching
-/// the old string conversion.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeclKind {
-    BindingIdentifier,
-    VariableDeclarator,
-    FunctionDeclaration,
-    FunctionExpression,
-    ClassDeclaration,
-    ClassExpression,
-    FormalParameter,
-    ImportSpecifier,
-    ImportDefaultSpecifier,
-    ImportNamespaceSpecifier,
-    CatchClause,
-    TSTypeAliasDeclaration,
-    TSEnumDeclaration,
-    TSModuleDeclaration,
-    Unknown,
-}
-
-impl DeclKind {
-    /// The Babel-style node type name; appears verbatim in diagnostics.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            DeclKind::BindingIdentifier => "BindingIdentifier",
-            DeclKind::VariableDeclarator => "VariableDeclarator",
-            DeclKind::FunctionDeclaration => "FunctionDeclaration",
-            DeclKind::FunctionExpression => "FunctionExpression",
-            DeclKind::ClassDeclaration => "ClassDeclaration",
-            DeclKind::ClassExpression => "ClassExpression",
-            DeclKind::FormalParameter => "FormalParameter",
-            DeclKind::ImportSpecifier => "ImportSpecifier",
-            DeclKind::ImportDefaultSpecifier => "ImportDefaultSpecifier",
-            DeclKind::ImportNamespaceSpecifier => "ImportNamespaceSpecifier",
-            DeclKind::CatchClause => "CatchClause",
-            DeclKind::TSTypeAliasDeclaration => "TSTypeAliasDeclaration",
-            DeclKind::TSEnumDeclaration => "TSEnumDeclaration",
-            DeclKind::TSModuleDeclaration => "TSModuleDeclaration",
-            DeclKind::Unknown => "Unknown",
-        }
+impl SymbolNames for ScopeResolver<'_> {
+    fn has_symbol_name(&self, name: &str) -> bool {
+        self.has_symbol_name(name)
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct ImportBindingData<'a> {
-    /// The module specifier string (e.g., "react" in `import {useState} from 'react'`).
-    pub source: Str<'a>,
-    pub kind: ImportBindingKind,
-    /// For named imports: the imported name (e.g., "bar" in `import {bar as baz} from 'foo'`).
-    /// None for default and namespace imports.
-    pub imported: Option<Ident<'a>>,
-}
+impl Scopes for ScopeResolver<'_> {
+    type Preserved<'a> = crate::react_compiler_lowering::build_hir::Preserved<'a>;
+    type Reference = Option<ReferenceId>;
 
-#[derive(Debug, Clone)]
-pub enum ImportBindingKind {
-    Default,
-    Named,
-    Namespace,
+    fn resolve(&self, reference: Self::Reference) -> Option<SymbolId> {
+        self.scoping().get_reference(reference?).symbol_id()
+    }
+
+    fn find_binding_in_descendants(&self, name: &str, ancestor: ScopeId) -> Option<SymbolId> {
+        self.find_binding_in_descendants(name, ancestor)
+    }
+
+    fn scope_parent(&self, scope: ScopeId) -> Option<ScopeId> {
+        self.scope_parent(scope)
+    }
+    fn bindings_in(&self, scope: ScopeId) -> impl Iterator<Item = SymbolId> + '_ {
+        self.bindings_in(scope)
+    }
+    fn get_binding(&self, scope: ScopeId, name: &str) -> Option<SymbolId> {
+        self.get_binding(scope, name)
+    }
+
+    fn program_scope(&self) -> ScopeId {
+        self.program_scope()
+    }
+
+    fn symbol_scope(&self, symbol: SymbolId) -> ScopeId {
+        self.symbol_scope(symbol)
+    }
+
+    fn symbol_ident_in<'a>(&self, symbol: SymbolId, allocator: &'a Allocator) -> Ident<'a> {
+        self.symbol_ident_in(symbol, allocator)
+    }
+
+    fn is_within(&self, scope: ScopeId, ancestor: ScopeId) -> bool {
+        self.ancestors(scope).any(|id| id == ancestor)
+    }
+
+    fn binding_kind(&self, symbol: SymbolId) -> BindingKind {
+        self.binding_kind(symbol)
+    }
+
+    fn is_global(&self, symbol: SymbolId) -> bool {
+        // Type-only declarations and opaque inline enums have no HIR binding.
+        self.is_ambient_binding(symbol)
+            || matches!(
+                self.decl_kind(symbol),
+                DeclKind::TSTypeAliasDeclaration
+                    | DeclKind::TSEnumDeclaration
+                    | DeclKind::TSModuleDeclaration
+            )
+    }
+
+    fn import_data_in<'a>(
+        &self,
+        symbol: SymbolId,
+        allocator: &'a Allocator,
+    ) -> Option<ImportBindingData<'a>> {
+        self.import_data_in(symbol, allocator)
+    }
+
+    fn reference_ids(&self, symbol: SymbolId) -> &[ReferenceId] {
+        self.reference_ids(symbol)
+    }
 }
 
 /// Flat 2-Vec CSR adjacency table mapping each `ScopeId` to its direct child scopes.
@@ -327,7 +305,7 @@ impl<'s> ScopeResolver<'s> {
     /// Resolve an identifier reference to the symbol it refers to.
     /// `None` means global/unresolved.
     pub fn resolve_reference(&self, ident: &IdentifierReference) -> Option<SymbolId> {
-        self.scoping().get_reference(ident.reference_id.get()?).symbol_id()
+        self.resolve(ident.reference_id.get())
     }
 
     /// Resolve a binding identifier to its symbol, but only when this
@@ -518,7 +496,9 @@ impl<'s> ScopeResolver<'s> {
                     imported: None,
                 })
             }
-            AstKind::ImportSpecifier(spec) => {
+            // TypeScript can merge a type-only import with a value declaration.
+            // Only a runtime import supplies the value's module provenance.
+            AstKind::ImportSpecifier(spec) if spec.import_kind.is_value() => {
                 let import_decl = self.find_import_declaration(decl_node.id())?;
                 let imported_name = spec.imported.name().as_str();
                 Some(ImportBindingData {
@@ -545,7 +525,7 @@ impl<'s> ScopeResolver<'s> {
                 return None;
             }
             if let AstKind::ImportDeclaration(decl) = self.nodes.get_node(parent_id).kind() {
-                return Some(decl);
+                return decl.import_kind.is_value().then_some(decl);
             }
             current_id = parent_id;
         }
@@ -702,18 +682,18 @@ impl<'s> ScopeResolver<'s> {
     /// so all bindings (var, const, let) appear in one scope. But our scope
     /// extraction may split them: function scope has params/var, a child block
     /// scope has const/let. This method merges them to match TS behavior.
-    pub fn bindings_with_child_blocks(&self, scope_id: ScopeId) -> Vec<SymbolId> {
+    pub fn bindings_with_child_blocks(
+        &self,
+        scope_id: ScopeId,
+    ) -> impl Iterator<Item = SymbolId> + '_ {
         let scoping = self.scoping();
-        let mut symbols: Vec<SymbolId> = scoping.iter_bindings_in(scope_id).collect();
-        if scoping.scopes_len() <= 2 {
-            return symbols;
-        }
-        for &child in self.child_scopes().direct_children(scope_id) {
-            if self.scope_kind(child) == ScopeKind::Block {
-                symbols.extend(scoping.iter_bindings_in(child));
-            }
-        }
-        symbols
+        let children = if scoping.scopes_len() <= 2 {
+            &[][..]
+        } else {
+            self.child_scopes().direct_children(scope_id)
+        };
+        let blocks = children.iter().copied().filter(|&id| self.scope_kind(id) == ScopeKind::Block);
+        scoping.iter_bindings_in(scope_id).chain(blocks.flat_map(|id| scoping.iter_bindings_in(id)))
     }
 
     /// Find a binding by name within the descendants of a given scope

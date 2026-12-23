@@ -13,6 +13,7 @@
 //! 4. Applying compiled functions back to the AST
 
 use cow_utils::CowUtils;
+use memchr::memmem;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use oxc_allocator::{Allocator, ArenaBox, ArenaVec, CloneIn, GetAddress, GetAllocator};
@@ -21,48 +22,36 @@ use oxc_diagnostics::Diagnostics;
 use oxc_semantic::{AstNodes, NodeId, Scoping, Semantic, SemanticBuilder};
 use oxc_span::{GetSpan, SPAN, SourceType, Span};
 use oxc_str::Ident;
-use oxc_syntax::{
-    identifier::is_identifier_name,
-    keyword::is_reserved_keyword,
-    scope::{ScopeFlags, ScopeId},
+use oxc_syntax::scope::{ScopeFlags, ScopeId};
+use react_compiler_core::{
+    program::{
+        BodyInfo, Callee, Compiled, FunctionPolicy, has_opt_in, is_component_name, select_function,
+        valid_component_params,
+    },
+    suppression::Suppressions,
 };
 
 use super::{
     compile_result::{
-        CodegenFunction, CompileResult, FunctionCompilationOutcome, FunctionCompilationOutcomeKind,
-        FunctionCompile, OutlinedFunction,
+        CodegenFunction, CompileResult, FunctionCompilationOutcome, FunctionCompile,
+        OutlinedFunction,
     },
     imports::ProgramContext,
     pipeline,
-    suppression::{
-        filter_suppressions_that_affect_function, find_program_suppressions,
-        suppressions_to_diagnostics,
-    },
 };
 use crate::{
-    diagnostics::{self, should_panic, with_fallback_label},
-    options::{CompilationMode, CompilerOutputMode, GatingConfig, PanicThreshold, PluginOptions},
+    diagnostics::{self, log_error, should_panic},
+    options::{
+        CompilationMode, CompilerOutputMode, GatingConfig, PanicThreshold, PluginOptions,
+        find_directive_disabling_memoization,
+    },
     react_compiler_hir::{
         ReactFunctionType,
-        environment::{CompiledEnvironmentTemplate, CompilerWorkspace},
+        environment::{CompiledEnvironmentTemplate, CompilerWorkspace, is_hook_name},
     },
     react_compiler_lowering::FunctionNode,
     scope::ScopeResolver,
 };
-use memchr::memmem;
-
-// -----------------------------------------------------------------------
-// Constants
-// -----------------------------------------------------------------------
-
-const DEFAULT_ESLINT_SUPPRESSIONS: &[&str] =
-    &["react-hooks/exhaustive-deps", "react-hooks/rules-of-hooks"];
-
-/// Directives that opt a function into memoization
-const OPT_IN_DIRECTIVES: &[&str] = &["use forget", "use memo"];
-
-/// Directives that opt a function out of memoization
-const OPT_OUT_DIRECTIVES: &[&str] = &["use no forget", "use no memo"];
 
 // -----------------------------------------------------------------------
 // Internal types
@@ -72,7 +61,6 @@ const OPT_OUT_DIRECTIVES: &[&str] = &["use no forget", "use no memo"];
 ///
 /// `'a` is the arena lifetime of the discovered oxc function node.
 struct CompileSource<'b, 'a> {
-    kind: CompileSourceKind,
     original_kind: OriginalFnKind,
     fn_start: Option<u32>,
     fn_end: Option<u32>,
@@ -84,172 +72,19 @@ struct CompileSource<'b, 'a> {
     body_directives: &'b [Directive<'a>],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CompileSourceKind {
-    Original,
-    Outlined,
-}
-
-// -----------------------------------------------------------------------
-// Directive helpers
-// -----------------------------------------------------------------------
-
-/// Check if any opt-in directive is present in the given directives.
-/// Returns the first matching directive value, or None.
-///
-/// Also checks for dynamic gating directives (`use memo if(...)`)
-fn try_find_directive_enabling_memoization<'a>(
-    directives: &[Directive<'a>],
-    opts: &PluginOptions,
-) -> Result<Option<&'a str>, Diagnostics> {
-    if directives.is_empty() {
-        return Ok(None);
-    }
-
-    // Check standard opt-in directives
-    for directive in directives {
-        if let Some(value) = directive.expression.value.as_str()
-            && OPT_IN_DIRECTIVES.contains(&value)
-        {
-            return Ok(Some(value));
-        }
-    }
-
-    // Check dynamic gating directives
-    match find_directives_dynamic_gating(directives, opts) {
-        Ok(Some(result)) => Ok(Some(result.directive)),
-        Ok(None) => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-/// Check if any opt-out directive is present in the given directives.
-pub(crate) fn find_directive_disabling_memoization<'a>(
-    mut directives: impl Iterator<Item = &'a str>,
-    custom_opt_out_directives: Option<&[String]>,
-) -> Option<&'a str> {
-    if let Some(custom_directives) = custom_opt_out_directives {
-        directives.find(|d| custom_directives.iter().any(|c| c == d))
-    } else {
-        directives.find(|d| OPT_OUT_DIRECTIVES.contains(d))
-    }
-}
-
-/// Result of a dynamic gating directive parse.
-struct DynamicGatingResult<'a> {
-    directive: &'a str,
-    gating: GatingConfig,
-}
-
-/// Check for dynamic gating directives like `use memo if(identifier)`.
-/// Returns the directive and gating config if found, or an error if malformed.
-fn find_directives_dynamic_gating<'a>(
-    directives: &[Directive<'a>],
-    opts: &PluginOptions,
-) -> Result<Option<DynamicGatingResult<'a>>, Diagnostics> {
-    let Some(dynamic_gating) = &opts.dynamic_gating else {
-        return Ok(None);
-    };
-    if directives.is_empty() {
-        return Ok(None);
-    }
-
-    let mut errors = Diagnostics::new();
-    let mut matches: Vec<(&'a str, String, Span)> = Vec::new();
-
-    for directive in directives {
-        let Some(value) = directive.expression.value.as_str() else {
-            continue;
-        };
-        if let Some(ident) = parse_dynamic_gating_directive(value) {
-            if is_valid_identifier(ident) {
-                matches.push((value, ident.to_string(), directive.expression.span));
-            } else {
-                errors
-                    .push(diagnostics::invalid_gating_directive(value, directive.expression.span));
-            }
-        }
-    }
-
-    if !errors.is_empty() {
-        return Err(errors);
-    }
-
-    if matches.len() > 1 {
-        let names: Vec<&str> = matches.iter().map(|(directive, _, _)| *directive).collect();
-        let spans = matches.iter().map(|(_, _, span)| *span);
-        return Err(Diagnostics::from(diagnostics::multiple_gating_directives(&names, spans)));
-    }
-
-    if matches.len() == 1 {
-        Ok(Some(DynamicGatingResult {
-            directive: matches[0].0,
-            gating: GatingConfig {
-                source: dynamic_gating.source.clone(),
-                import_specifier_name: matches[0].1.clone(),
-            },
-        }))
-    } else {
-        Ok(None)
-    }
-}
-
-/// Parse a `use memo if(<condition>)` directive, returning the condition.
-/// Exact equivalent of the TS DYNAMIC_GATING_DIRECTIVE regex
-/// `^use memo if\(([^\)]*)\)$`: the condition may not contain `)` and the
-/// directive must end at the closing paren.
-fn parse_dynamic_gating_directive(value: &str) -> Option<&str> {
-    let condition = value.strip_circumfix("use memo if(", ')')?;
-    if condition.contains(')') {
-        return None;
-    }
-    Some(condition)
-}
-
-/// Check if a string is a valid JavaScript identifier that is not a reserved
-/// word (matching Babel's `isValidIdentifier`).
-fn is_valid_identifier(s: &str) -> bool {
-    is_identifier_name(s) && !is_reserved_keyword(s)
-}
-
-// -----------------------------------------------------------------------
-// Name helpers
-// -----------------------------------------------------------------------
-
-/// Check if a string follows the React hook naming convention (use[A-Z0-9]...).
-fn is_hook_name(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    bytes.len() >= 4
-        && bytes[0] == b'u'
-        && bytes[1] == b's'
-        && bytes[2] == b'e'
-        && bytes.get(3).is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-}
-
-/// Check if a name looks like a React component (starts with uppercase letter).
-fn is_component_name(name: &str) -> bool {
-    name.as_bytes().first().is_some_and(|c| c.is_ascii_uppercase())
-}
-
-/// Check if an expression is a hook call (identifier with hook name, or
-/// member expression `PascalCase.useHook`).
-fn expr_is_hook(expr: &Expression) -> bool {
+fn static_callee<'a>(expr: &Expression<'a>) -> Option<Callee<'a>> {
     match expr {
-        Expression::Identifier(id) => is_hook_name(&id.name),
+        Expression::Identifier(id) => Some(Callee { object: None, name: id.name.as_str() }),
         Expression::StaticMemberExpression(member) => {
-            // Property must be a hook name
-            if !is_hook_name(&member.property.name) {
-                return false;
-            }
-            // Object must be a PascalCase identifier
-            if let Expression::Identifier(obj) = &member.object {
-                obj.name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-            } else {
-                false
-            }
+            let Expression::Identifier(obj) = &member.object else { return None };
+            Some(Callee { object: Some(obj.name.as_str()), name: member.property.name.as_str() })
         }
-        _ => false,
+        _ => None,
     }
+}
+
+fn expr_is_hook(expr: &Expression) -> bool {
+    static_callee(expr).is_some_and(Callee::is_hook)
 }
 
 /// Whether an expression's sub-tree contains any optional chaining link. Mirrors
@@ -817,36 +652,17 @@ fn is_valid_props_annotation(type_annotation: Option<&TSTypeAnnotation>) -> bool
 /// the flat params list; in oxc the rest lives in `params.rest`. So the logical
 /// param count is `items.len() + rest.is_some()`.
 fn is_valid_component_params(params: &FormalParameters) -> bool {
-    let logical_len = params.parameters_count();
-    if logical_len == 0 {
-        return true;
-    }
-    if logical_len > 2 {
-        return false;
-    }
-    // First param cannot be a rest element. If there are no `items`, the only param
-    // is the rest -> invalid.
-    let Some(first) = params.items.first() else {
-        return false;
-    };
-    // Check type annotation on first param.
-    if !is_valid_props_annotation(first.type_annotation.as_deref()) {
-        return false;
-    }
-    if logical_len == 1 {
-        return true;
-    }
-    // Second param: either a second `item` or the rest. The rest is not an
-    // identifier, so it never looks like a ref.
-    match params.items.get(1) {
-        Some(second) => match &second.pattern {
-            BindingPattern::BindingIdentifier(id) => {
-                id.name.contains("ref") || id.name.contains("Ref")
-            }
-            _ => false,
-        },
-        None => false,
-    }
+    valid_component_params(
+        params.parameters_count(),
+        params
+            .items
+            .first()
+            .is_some_and(|p| is_valid_props_annotation(p.type_annotation.as_deref())),
+        params.items.get(1).and_then(|p| match &p.pattern {
+            BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
+            _ => None,
+        }),
+    )
 }
 
 // -----------------------------------------------------------------------
@@ -859,178 +675,15 @@ enum FnBody<'a> {
     Expression(&'a Expression<'a>),
 }
 
-// -----------------------------------------------------------------------
-// Function type detection
-// -----------------------------------------------------------------------
-
-/// Determine the React function type for a function, given the compilation mode
-/// and the function's name and context.
-///
-/// This is the Rust equivalent of `getReactFunctionType` in Program.ts.
-#[allow(clippy::too_many_arguments)]
-fn get_react_function_type(
-    name: Option<&str>,
-    params: &FormalParameters,
-    body: &FnBody,
-    span: Span,
-    body_directives: &[Directive<'_>],
-    is_declaration: bool,
-    parent_callee_name: Option<&str>,
-    opts: &PluginOptions,
-    is_component_declaration: bool,
-    is_hook_declaration: bool,
-    hook_checker: &mut HookCallChecker<'_>,
-) -> Option<ReactFunctionType> {
-    // Check for opt-in directives in the function body
-    if let FnBody::Block(_) = body {
-        let opt_in = try_find_directive_enabling_memoization(body_directives, opts);
-        if let Ok(Some(_)) = opt_in {
-            // If there's an opt-in directive, use name heuristics but fall back to Other
-            return Some(
-                get_component_or_hook_like(
-                    name,
-                    params,
-                    body,
-                    span,
-                    parent_callee_name,
-                    hook_checker,
-                )
-                .unwrap_or(ReactFunctionType::Other),
-            );
-        }
-    }
-
-    // Component and hook declarations are known components/hooks
-    // (Flow `component Foo() { ... }` and `hook useFoo() { ... }` syntax,
-    //  detected via __componentDeclaration / __hookDeclaration from the Hermes parser)
-    let component_syntax_type = if is_declaration {
-        if is_component_declaration {
-            Some(ReactFunctionType::Component)
-        } else if is_hook_declaration {
-            Some(ReactFunctionType::Hook)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    match opts.compilation_mode {
-        CompilationMode::Annotation => {
-            // opt-ins were checked above
-            None
-        }
-        CompilationMode::Infer => {
-            // Check if this is a component or hook-like function
-            component_syntax_type.or_else(|| {
-                get_component_or_hook_like(
-                    name,
-                    params,
-                    body,
-                    span,
-                    parent_callee_name,
-                    hook_checker,
-                )
-            })
-        }
-        CompilationMode::Syntax => {
-            // In syntax mode, only compile declared components/hooks
-            component_syntax_type
-        }
-        CompilationMode::All => Some(
-            get_component_or_hook_like(name, params, body, span, parent_callee_name, hook_checker)
-                .unwrap_or(ReactFunctionType::Other),
-        ),
-    }
-}
-
-/// Determine if a function looks like a React component or hook based on
-/// naming conventions and code patterns.
-///
-/// Adapted from the ESLint rule at
-/// https://github.com/facebook/react/blob/main/packages/eslint-plugin-react-hooks/src/RulesOfHooks.js
-fn get_component_or_hook_like(
-    name: Option<&str>,
-    params: &FormalParameters,
-    body: &FnBody,
-    span: Span,
-    parent_callee_name: Option<&str>,
-    hook_checker: &mut HookCallChecker<'_>,
-) -> Option<ReactFunctionType> {
-    if let Some(fn_name) = name {
-        if is_component_name(fn_name) {
-            // Check if it actually looks like a component
-            let is_component = is_valid_component_params(params)
-                && hook_checker.calls_hooks_or_creates_jsx(params, body, span)
-                && !returns_non_node_fn(body);
-            return if is_component { Some(ReactFunctionType::Component) } else { None };
-        } else if is_hook_name(fn_name) {
-            // Hooks have hook invocations or JSX, but can take any # of arguments
-            return if hook_checker.calls_hooks_or_creates_jsx(params, body, span) {
-                Some(ReactFunctionType::Hook)
-            } else {
-                None
-            };
-        }
-    }
-
-    // For unnamed functions, check if they are forwardRef/memo callbacks
-    if let Some(callee_name) = parent_callee_name
-        && (callee_name == "forwardRef" || callee_name == "memo")
-    {
-        return if hook_checker.calls_hooks_or_creates_jsx(params, body, span) {
-            Some(ReactFunctionType::Component)
-        } else {
-            None
-        };
-    }
-
-    None
-}
-
 /// Extract the callee name from a CallExpression if it's a React API call
 /// (forwardRef, memo, React.forwardRef, React.memo).
 pub fn react_wrapper_callee_name<'ast>(callee: &Expression<'ast>) -> Option<&'ast str> {
-    match callee {
-        Expression::Identifier(id) => {
-            if id.name == "forwardRef" || id.name == "memo" {
-                Some(id.name.as_str())
-            } else {
-                None
-            }
-        }
-        Expression::StaticMemberExpression(member) => {
-            if let Expression::Identifier(obj) = &member.object
-                && obj.name == "React"
-                && (member.property.name == "forwardRef" || member.property.name == "memo")
-            {
-                return Some(member.property.name.as_str());
-            }
-            None
-        }
-        _ => None,
-    }
+    static_callee(callee).and_then(Callee::wrapper_name)
 }
 
 // -----------------------------------------------------------------------
 // Error handling
 // -----------------------------------------------------------------------
-
-/// Push a failed compilation attempt's diagnostics onto the accumulator.
-fn log_error(err: &Diagnostics, fn_span: Option<Span>, diagnostics: &mut Diagnostics) {
-    // Detect simulated unknown exception (throwUnknownException__testonly). In TS,
-    // exceptions that are not compiler errors surface as a pipeline error carrying
-    // the error message rather than a per-detail compiler error.
-    let is_simulated_unknown = err.len() == 1 && err.iter().all(diagnostics::is_unexpected_error);
-    if is_simulated_unknown {
-        diagnostics.push(diagnostics::pipeline_error(fn_span));
-        return;
-    }
-
-    for diagnostic in err {
-        diagnostics.push(with_fallback_label(diagnostic, fn_span));
-    }
-}
 
 /// Handle an error according to the panicThreshold setting.
 /// Returns Some(CompileResult::Fatal) if the error should be surfaced as fatal,
@@ -1073,10 +726,7 @@ fn try_compile_function<'a, const EMIT: bool>(
 ) -> Result<FunctionCompile<'a>, Diagnostics> {
     // Check for suppressions that affect this function before entering the pipeline.
     if let (Some(start), Some(end)) = (source.fn_start, source.fn_end) {
-        let affecting = filter_suppressions_that_affect_function(&context.suppressions, start, end);
-        if !affecting.is_empty() {
-            return Err(suppressions_to_diagnostics(&affecting, context.source_text));
-        }
+        context.suppressions.check(Span::new(start, end))?;
     }
 
     // Run the compilation pipeline directly on the oxc function node discovered
@@ -1129,7 +779,6 @@ fn outlined_compile_source<'b, 'a>(
 ) -> CompileSource<'b, 'a> {
     let span = function.span;
     CompileSource {
-        kind: CompileSourceKind::Outlined,
         original_kind: OriginalFnKind::FunctionDeclaration,
         fn_start: Some(span.start),
         fn_end: Some(span.end),
@@ -1226,7 +875,7 @@ fn compile_outlined_functions<'a, 'b, 'p, 's, const EMIT: bool>(
         let mut next_queue = Vec::new();
         for (index, result) in queue.into_iter().zip(results) {
             let nested = match result {
-                Ok(Some(mut compiled)) => {
+                Ok(Some(Compiled { output: mut compiled, .. })) => {
                     let nested = std::mem::take(&mut compiled.outlined);
                     let outlined = nodes[index].outlined.as_mut().unwrap();
                     outlined.fn_type = None;
@@ -1277,137 +926,26 @@ fn process_fn<'a, const EMIT: bool>(
     template: &CompiledEnvironmentTemplate<'_>,
     context: &mut ProgramContext<'a>,
     workspace: &mut CompilerWorkspace,
-    mut outcomes: Option<&mut Vec<FunctionCompilationOutcome>>,
-) -> Result<Option<CodegenFunction<'a>>, CompileResult<'a>> {
-    let diagnostic_span = Some(source.fn_node.diagnostic_span());
-    // Parse directives from the function body
-    let opt_in_result =
-        try_find_directive_enabling_memoization(source.body_directives, &context.opts);
-    let opt_out = find_directive_disabling_memoization(
-        source.body_directives.iter().filter_map(|directive| directive.expression.value.as_str()),
-        context.opts.custom_opt_out_directives.as_deref(),
+    outcomes: Option<&mut Vec<FunctionCompilationOutcome>>,
+) -> Result<Option<Compiled<CodegenFunction<'a>>>, CompileResult<'a>> {
+    let mut policy = FunctionPolicy::new(
+        directive_values(source.body_directives),
+        &context.opts,
+        context.has_module_scope_opt_out,
     );
-
-    let explicit_opt_out = if context.has_module_scope_opt_out {
-        Some("Module opt-out directive")
-    } else if context.opts.ignore_use_no_forget {
-        None
-    } else {
-        opt_out
-    };
-    let mut report = |kind, reason: Option<&str>, memo_slots| {
-        if let Some(outcomes) = &mut outcomes
-            && let (Some(start), Some(end)) = (source.fn_start, source.fn_end)
-        {
-            let (kind, reason, memo_slots) = explicit_opt_out
-                .map_or((kind, reason, memo_slots), |directive| {
-                    (FunctionCompilationOutcomeKind::OptedOut, Some(directive), None)
-                });
-            outcomes.push(FunctionCompilationOutcome {
-                span: Span::new(start, end),
-                kind,
-                reason: reason.map(str::to_owned),
-                memo_slots,
-            });
-        }
-    };
-
-    // If parsing opt-in directive fails, handle the error and skip
-    let opt_in = match opt_in_result {
-        Ok(d) => d,
-        Err(err) => {
-            report(
-                FunctionCompilationOutcomeKind::Bailout,
-                err.iter().next().map(|diagnostic| diagnostic.message.as_ref()),
-                None,
-            );
-            // Apply panic threshold logic (same as compilation errors)
-            if let Some(result) = handle_error(
-                &err,
-                diagnostic_span,
-                context.opts.panic_threshold,
-                &mut context.diagnostics,
-            ) {
-                return Err(result);
-            }
-            return Ok(None);
-        }
-    };
-
-    // Attempt compilation
-    let compile_result =
-        try_compile_function::<EMIT>(ast, source, scope, output_mode, template, context, workspace);
-
-    match compile_result {
-        Err(err) => {
-            report(
-                FunctionCompilationOutcomeKind::Bailout,
-                err.iter().next().map(|diagnostic| diagnostic.message.as_ref()),
-                None,
-            );
-            if opt_out.is_some() {
-                // If there's an opt-out, just log the error (don't escalate)
-                log_error(&err, diagnostic_span, &mut context.diagnostics);
-            } else {
-                // Apply panic threshold logic
-                if let Some(result) = handle_error(
-                    &err,
-                    diagnostic_span,
-                    context.opts.panic_threshold,
-                    &mut context.diagnostics,
-                ) {
-                    return Err(result);
-                }
-            }
-            Ok(None)
-        }
-        Ok(FunctionCompile::Skipped(reason)) => {
-            report(FunctionCompilationOutcomeKind::Skipped, Some(reason), None);
-            Ok(None)
-        }
-        Ok(FunctionCompile::Analyzed) => {
-            report(FunctionCompilationOutcomeKind::Analyzed, None, None);
-            Ok(None)
-        }
-        Ok(FunctionCompile::Compiled(codegen_fn)) => {
-            // Functions opted out via directive are skipped; nothing to emit.
-            if !context.opts.ignore_use_no_forget && opt_out.is_some() {
-                report(FunctionCompilationOutcomeKind::OptedOut, opt_out, None);
-                // Do NOT register the memo cache import here — it is registered in
-                // apply_compiled_functions() only for functions actually applied.
-                return Ok(None);
-            }
-
-            // Check module scope opt-out
-            if context.has_module_scope_opt_out {
-                report(FunctionCompilationOutcomeKind::OptedOut, None, None);
-                return Ok(None);
-            }
-
-            // Check output mode — lint mode doesn't apply compiled functions
-            if output_mode == CompilerOutputMode::Lint {
-                report(FunctionCompilationOutcomeKind::Analyzed, None, None);
-                return Ok(None);
-            }
-
-            // Check annotation mode
-            if context.opts.compilation_mode == CompilationMode::Annotation && opt_in.is_none() {
-                report(
-                    FunctionCompilationOutcomeKind::Skipped,
-                    Some("Missing opt-in directive"),
-                    None,
-                );
-                return Ok(None);
-            }
-
-            report(
-                FunctionCompilationOutcomeKind::Compiled,
-                None,
-                Some(codegen_fn.memo_slots_used),
-            );
-            Ok(Some(codegen_fn))
-        }
-    }
+    let result = policy.run(|| {
+        try_compile_function::<EMIT>(ast, source, scope, output_mode, template, context, workspace)
+    });
+    policy
+        .finish(
+            result,
+            source.fn_start.zip(source.fn_end).map(|(start, end)| Span::new(start, end)),
+            || source.fn_node.diagnostic_span(),
+            &mut context.diagnostics,
+            outcomes,
+            |f| f.memo_slots_used,
+        )
+        .map_err(|_| CompileResult::Fatal { diagnostics: std::mem::take(&mut context.diagnostics) })
 }
 
 // -----------------------------------------------------------------------
@@ -1416,6 +954,14 @@ fn process_fn<'a, const EMIT: bool>(
 
 /// Get the variable declarator name (for inferring function names from
 /// `const Foo = () => {}`).
+fn directive_values<'a>(
+    directives: &'a [Directive<'_>],
+) -> impl Iterator<Item = (&'a str, Span)> + Clone {
+    directives
+        .iter()
+        .filter_map(|d| d.expression.value.as_str().map(|value| (value, d.expression.span)))
+}
+
 fn get_declarator_name<'ast>(decl: &VariableDeclarator<'ast>) -> Option<&'ast str> {
     match &decl.id {
         BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
@@ -1863,6 +1409,18 @@ fn discover_candidate_scopes(
                     ),
                     _ => (OriginalFnKind::FunctionExpression, None),
                 };
+                // Top-level lowercase `FunctionDeclaration` without directives cannot
+                // be a component, hook, or `memo`/`forwardRef` callback in `Infer` mode;
+                // reject before touching `nodes.parent_id`.
+                if opts.compilation_mode == CompilationMode::Infer
+                    && original_kind == OriginalFnKind::FunctionDeclaration
+                    && block.directives.is_empty()
+                    && decl_name.is_none_or(|n| !is_component_name(n) && !is_hook_name(n))
+                    && scoping.scope_parent_id(scope_id) == Some(root_scope_id)
+                {
+                    continue;
+                }
+
                 (
                     &func.params,
                     FnBody::Block(block),
@@ -1904,18 +1462,6 @@ fn discover_candidate_scopes(
         }
 
         if is_directive_only_mode && body_directives.is_empty() {
-            continue;
-        }
-
-        // Top-level lowercase `FunctionDeclaration` without directives cannot
-        // be a component, hook, or `memo`/`forwardRef` callback in `Infer` mode;
-        // reject before touching `nodes.parent_id`.
-        if opts.compilation_mode == CompilationMode::Infer
-            && original_kind == OriginalFnKind::FunctionDeclaration
-            && body_directives.is_empty()
-            && decl_name.is_none_or(|n| !is_component_name(n) && !is_hook_name(n))
-            && scoping.scope_parent_id(scope_id) == Some(root_scope_id)
-        {
             continue;
         }
 
@@ -1962,10 +1508,7 @@ fn discover_candidate_scopes(
 
         // Mode-specific cheap rejection before walking ancestors or function bodies.
         let has_opt_in = !body_directives.is_empty()
-            && matches!(
-                try_find_directive_enabling_memoization(body_directives, opts),
-                Ok(Some(_))
-            );
+            && has_opt_in(opts.dynamic_gating.as_ref(), directive_values(body_directives));
 
         let mut computed_parent_callee: Option<Option<&str>> = None;
         if opts.compilation_mode == CompilationMode::Infer {
@@ -2057,33 +1600,20 @@ fn discover_candidate_scopes(
             }
         };
 
-        let fn_type = if has_opt_in || is_all_mode {
-            Some(
-                get_component_or_hook_like(
-                    name,
-                    params,
-                    &body,
-                    fn_span,
-                    parent_callee,
-                    &mut hook_checker,
-                )
-                .unwrap_or(ReactFunctionType::Other),
-            )
-        } else {
-            get_react_function_type(
-                name,
-                params,
-                &body,
-                fn_span,
-                body_directives,
-                false,
-                parent_callee,
-                opts,
-                false,
-                false,
-                &mut hook_checker,
-            )
-        };
+        let fn_type = select_function(
+            opts.compilation_mode,
+            has_opt_in,
+            name,
+            parent_callee.is_some(),
+            || is_valid_component_params(params),
+            |check_returns| {
+                let react = hook_checker.calls_hooks_or_creates_jsx(params, &body, fn_span);
+                BodyInfo {
+                    calls_hooks_or_creates_jsx: react,
+                    returns_non_node: react && check_returns && returns_non_node_fn(&body),
+                }
+            },
+        );
         let Some(fn_type) = fn_type else {
             continue;
         };
@@ -2367,7 +1897,6 @@ impl<'c, 'b, 'ast> SpanPrunedFetcher<'c, 'b, 'ast> {
         {
             let body_directives = func.body.as_deref().map_or(&[][..], |b| b.directives.as_slice());
             self.queue.push(CompileSource {
-                kind: CompileSourceKind::Original,
                 original_kind: target.original_kind,
                 fn_start: Some(func.span.start),
                 fn_end: Some(func.span.end),
@@ -2399,7 +1928,6 @@ impl<'c, 'b, 'ast> SpanPrunedFetcher<'c, 'b, 'ast> {
                 arrow.get_function_body().map_or(&[][..], |b| b.directives.as_slice())
             };
             self.queue.push(CompileSource {
-                kind: CompileSourceKind::Original,
                 original_kind: target.original_kind,
                 fn_start: Some(arrow.span.start),
                 fn_end: Some(arrow.span.end),
@@ -2651,7 +2179,7 @@ fn fetch_compile_sources<'b, 'ast>(
 }
 
 struct CompiledFunction<'a, 'b, 'p, 's> {
-    kind: CompileSourceKind,
+    gating: Option<GatingConfig>,
     source: &'s CompileSource<'b, 'p>,
     codegen_fn: CodegenFunction<'a>,
 }
@@ -2858,12 +2386,13 @@ fn ox_replace_arrow<'a>(
 }
 
 /// Build `const <name> = <gating_expression>;`
-fn ox_build_gated_const_decl<'a>(
+fn ox_build_gated_decl<'a>(
     ast: &AstBuilder<'a>,
     gating_expression: &Expression<'a>,
     name: &str,
     name_span: Span,
     declaration_span: Span,
+    kind: VariableDeclarationKind,
 ) -> Statement<'a> {
     let declarator = VariableDeclarator::new(
         declaration_span,
@@ -2873,13 +2402,7 @@ fn ox_build_gated_const_decl<'a>(
         false,
         ast,
     );
-    Statement::new_variable_declaration(
-        declaration_span,
-        VariableDeclarationKind::Const,
-        [declarator],
-        false,
-        ast,
-    )
+    Statement::new_variable_declaration(declaration_span, kind, [declarator], false, ast)
 }
 
 /// Target-span filter for pruning [`OxcVisitor`] traversals so statements and
@@ -3054,8 +2577,14 @@ impl<'a> OxcVisitor<'a, '_> {
         let gated = if let Some((name, export_span)) = replacement {
             let (name, name_span) =
                 name.map_or(("anonymous", SPAN), |(name, span)| (name.as_str(), span));
-            let const_decl =
-                ox_build_gated_const_decl(ast, gating_expression, name, name_span, SPAN);
+            let const_decl = ox_build_gated_decl(
+                ast,
+                gating_expression,
+                name,
+                name_span,
+                SPAN,
+                VariableDeclarationKind::Const,
+            );
             if let Some(export_span) = export_span {
                 let decl = match const_decl {
                     Statement::VariableDeclaration(d) => Declaration::VariableDeclaration(d),
@@ -3073,12 +2602,13 @@ impl<'a> OxcVisitor<'a, '_> {
             let id = f.id.as_ref().map(|id| (id.name, id.span));
             if let Some((name, name_span)) = id {
                 *export_default_name = Some(name);
-                ox_build_gated_const_decl(
+                ox_build_gated_decl(
                     ast,
                     gating_expression,
                     name.as_str(),
                     name_span,
                     export_span,
+                    VariableDeclarationKind::Const,
                 )
             } else {
                 Statement::new_export_default_declaration(
@@ -3149,10 +2679,10 @@ impl<'a> oxc_ast_visit::VisitMut<'a> for OxcVisitor<'a, '_> {
                         func.generator,
                         func.r#async,
                         false,
-                        None,
-                        None,
+                        func.type_parameters.clone_in_with_semantic_ids(ast.allocator()),
+                        func.this_param.clone_in_with_semantic_ids(ast.allocator()),
                         func.params.clone_in_with_semantic_ids(ast.allocator()),
-                        None,
+                        func.return_type.clone_in_with_semantic_ids(ast.allocator()),
                         func.body.clone_in_with_semantic_ids(ast.allocator()),
                         ast,
                     );
@@ -3458,10 +2988,12 @@ fn ox_apply_hoisted_gating<'a>(
         unreachable!()
     };
     let id = original.id.as_ref().unwrap().clone_in(ast.allocator());
-    let condition = context.new_uid(&format!("{gate}_result"));
-    let unoptimized = context.new_uid(&format!("{}_unoptimized", id.name));
+    // Unlike the TS implementation, use a hoisted function binding for
+    // dispatch. Early calls see the original, even on re-entry to a block.
+    // The gate runs once in place and selects the target for later calls.
+    let selected = context.new_uid(&format!("{}_selected", id.name));
     let optimized = context.new_uid(&format!("{}_optimized", id.name));
-    original.id.as_mut().unwrap().name = unoptimized;
+    original.id.as_mut().unwrap().name = selected;
     compiled.id.as_mut().unwrap().name = optimized;
     original.r#type = FunctionType::FunctionDeclaration;
     compiled.r#type = FunctionType::FunctionDeclaration;
@@ -3512,16 +3044,7 @@ fn ox_apply_hoisted_gating<'a>(
     let body = FunctionBody::boxed(
         SPAN,
         [],
-        [
-            Statement::new_if_statement(
-                SPAN,
-                Expression::new_identifier(SPAN, condition, ast),
-                Statement::new_return_statement(SPAN, Some(call(optimized)), ast),
-                None,
-                ast,
-            ),
-            Statement::new_return_statement(SPAN, Some(call(unoptimized)), ast),
-        ],
+        [Statement::new_return_statement(SPAN, Some(call(selected)), ast)],
         ast,
     );
     let wrapper = CodegenFunction {
@@ -3543,7 +3066,23 @@ fn ox_apply_hoisted_gating<'a>(
     oxc_ast_visit::VisitMut::visit_program(&mut visitor, program);
     let decls = vec![
         Statement::FunctionDeclaration(compiled),
-        ox_build_gated_const_decl(ast, &ox_gating_call(ast, gate), condition.as_str(), SPAN, SPAN),
+        Statement::new_if_statement(
+            SPAN,
+            ox_gating_call(ast, gate),
+            Statement::new_expression_statement(
+                SPAN,
+                Expression::new_assignment_expression(
+                    SPAN,
+                    AssignmentOperator::Assign,
+                    AssignmentTarget::new_assignment_target_identifier(SPAN, selected, ast),
+                    Expression::new_identifier(SPAN, optimized, ast),
+                    ast,
+                ),
+                ast,
+            ),
+            None,
+            ast,
+        ),
         Statement::FunctionDeclaration(original),
     ];
     let mut visitor = OxcVisitor {
@@ -3895,21 +3434,10 @@ pub fn compile_program<'a, const EMIT: bool>(
         return CompileResult::Success { output: None, diagnostics: Diagnostics::new() };
     }
 
-    thread_local! {
-        static WORKSPACE: std::cell::RefCell<CompilerWorkspace> =
-            std::cell::RefCell::new(CompilerWorkspace::new());
-    }
-    WORKSPACE.with(|cell| {
-        if let Ok(mut ws) = cell.try_borrow_mut() {
-            compile_program_with_queue::<EMIT>(
-                allocator, semantic, program, options, queue, &mut ws, outcomes,
-            )
-        } else {
-            let mut ws = CompilerWorkspace::new();
-            compile_program_with_queue::<EMIT>(
-                allocator, semantic, program, options, queue, &mut ws, outcomes,
-            )
-        }
+    CompilerWorkspace::with(|workspace| {
+        compile_program_with_queue::<EMIT>(
+            allocator, semantic, program, options, queue, workspace, outcomes,
+        )
     })
 }
 
@@ -3926,38 +3454,21 @@ fn compile_program_with_queue<'a, const EMIT: bool>(
     // Compute output mode once, up front
     let output_mode = CompilerOutputMode::from_opts(&options);
 
-    // Move `options.environment` out in O(1) so `CompiledEnvironmentTemplate`
-    // builds shared registries once per file without cloning `PluginOptions` or
-    // `EnvironmentConfig` per function. Template strings live in a local
-    // scratch allocator so `lint()` writes 0 bytes to the caller's AST arena.
+    let source_text = program.source_text;
+    let suppressions = Suppressions::collect(
+        &options,
+        program
+            .comments
+            .iter()
+            .map(|comment| (comment.span, comment.content_span().source_text(source_text))),
+        |text| text,
+    );
+    // Share one set of registries across the file without cloning the config.
     let env_config = std::mem::take(&mut options.environment);
     let template_alloc = Allocator::default();
     let template =
         CompiledEnvironmentTemplate::for_file(env_config, &template_alloc, queue.len() >= 4);
     let active_env_config = template.config();
-
-    // Don't check for ESLint suppressions if both validations are enabled: the
-    // compiler then validates what the suppressed React rules would have.
-    // Ported from upstream `main`: `compiler/crates/react_compiler/src/entrypoint/program.rs`
-    // (react@03e775554a, #36173), which ports `Entrypoint/Program.ts` from
-    // react@fca172e3f3 (#35184, "Ignore ESLint suppressions when ValidateMemoDeps enabled").
-    let validate_exhaustive = active_env_config.validate_exhaustive_memoization_dependencies;
-    let validate_hooks = active_env_config.validate_hooks_usage;
-    let comments = &program.comments;
-    let source_text = program.source_text;
-    let flow_suppressions = options.flow_suppressions;
-    let suppressions = if validate_exhaustive && validate_hooks {
-        find_program_suppressions::<&str>(comments, source_text, &[], flow_suppressions)
-    } else if let Some(eslint_rules) = options.eslint_suppression_rules.as_deref() {
-        find_program_suppressions(comments, source_text, eslint_rules, flow_suppressions)
-    } else {
-        find_program_suppressions(
-            comments,
-            source_text,
-            DEFAULT_ESLINT_SUPPRESSIONS,
-            flow_suppressions,
-        )
-    };
 
     // Check for module-scope opt-out directive
     let has_module_scope_opt_out = find_directive_disabling_memoization(
@@ -3981,47 +3492,57 @@ fn compile_program_with_queue<'a, const EMIT: bool>(
     let scope = ScopeResolver::new(semantic);
 
     if EMIT {
-        // Materialize file symbols up front only when custom instrumentation or
-        // hook-guard imports need `add_import_specifier` before compilation;
-        // normal compilation checks `ScopeResolver` lazily with zero copies.
-        if active_env_config.enable_emit_instrument_forget.is_some()
-            || active_env_config.enable_emit_hook_guards.is_some()
+        if active_env_config.enable_reset_cache_on_source_file_changes == Some(true)
+            && output_mode != CompilerOutputMode::Lint
         {
-            context.init_from_scope(&scope);
+            let hash = react_compiler_core::codegen::source_file_hash(source_text);
+            context.source_hash =
+                Some(oxc_allocator::StringBuilder::from_str_in(&hash, allocator).into_str());
         }
-        // Pre-register instrumentation imports to get stable local names.
-        // These are needed before compilation so codegen can use the correct names.
-        let (instrument_fn_name, instrument_gating_name) = if let Some(ref instrument_config) =
-            active_env_config.enable_emit_instrument_forget
-        {
-            let fn_spec = context.add_import_specifier(
-                &instrument_config.fn_.source,
-                &instrument_config.fn_.import_specifier_name,
-                None,
-            );
-            let gating_name = instrument_config.gating.as_ref().map(|g| {
-                let spec = context.add_import_specifier(&g.source, &g.import_specifier_name, None);
-                spec.name
-            });
-            (Some(fn_spec.name), gating_name)
-        } else {
-            (None, None)
-        };
-
-        let hook_guard_name =
-            active_env_config.enable_emit_hook_guards.as_ref().map(|hook_guard_config| {
-                let spec = context.add_import_specifier(
-                    &hook_guard_config.source,
-                    &hook_guard_config.import_specifier_name,
+        if output_mode == CompilerOutputMode::Client {
+            // Materialize file symbols up front only when custom instrumentation or
+            // hook-guard imports need `add_import_specifier` before compilation;
+            // normal compilation checks `ScopeResolver` lazily with zero copies.
+            if active_env_config.enable_emit_instrument_forget.is_some()
+                || active_env_config.enable_emit_hook_guards.is_some()
+            {
+                context.init_from_scope(&scope);
+            }
+            // Pre-register instrumentation imports to get stable local names.
+            // These are needed before compilation so codegen can use the correct names.
+            let (instrument_fn_name, instrument_gating_name) = if let Some(ref instrument_config) =
+                active_env_config.enable_emit_instrument_forget
+            {
+                let fn_spec = context.add_import_specifier(
+                    &instrument_config.fn_.source,
+                    &instrument_config.fn_.import_specifier_name,
                     None,
                 );
-                spec.name
-            });
+                let gating_name = instrument_config.gating.as_ref().map(|g| {
+                    let spec =
+                        context.add_import_specifier(&g.source, &g.import_specifier_name, None);
+                    spec.name
+                });
+                (Some(fn_spec.name), gating_name)
+            } else {
+                (None, None)
+            };
 
-        // Store pre-resolved names on context for pipeline access
-        context.instrument_fn_name = instrument_fn_name;
-        context.instrument_gating_name = instrument_gating_name;
-        context.hook_guard_name = hook_guard_name;
+            let hook_guard_name =
+                active_env_config.enable_emit_hook_guards.as_ref().map(|hook_guard_config| {
+                    let spec = context.add_import_specifier(
+                        &hook_guard_config.source,
+                        &hook_guard_config.import_specifier_name,
+                        None,
+                    );
+                    spec.name
+                });
+
+            // Store pre-resolved names on context for pipeline access
+            context.instrument_fn_name = instrument_fn_name;
+            context.instrument_gating_name = instrument_gating_name;
+            context.hook_guard_name = hook_guard_name;
+        }
 
         // Reserve the memo-cache import's local name (`_c`, `_c2`, ...) up front so codegen
         // can emit it directly; the import itself is registered in `ox_transform_program`,
@@ -4043,8 +3564,8 @@ fn compile_program_with_queue<'a, const EMIT: bool>(
             workspace,
             outcomes.as_deref_mut(),
         ) {
-            Ok(Some(codegen_fn)) => {
-                compiled_fns.push(CompiledFunction { kind: source.kind, source, codegen_fn });
+            Ok(Some(Compiled { output: codegen_fn, gate })) => {
+                compiled_fns.push(CompiledFunction { gating: gate, source, codegen_fn });
             }
             Ok(None) => {
                 // Function was skipped or lint-only
@@ -4094,16 +3615,7 @@ fn compile_program_with_queue<'a, const EMIT: bool>(
     let replacements: Vec<OxcReplacement<'a>> = compiled_fns
         .into_iter()
         .map(|cf| {
-            let gating = if cf.kind == CompileSourceKind::Original {
-                let dynamic_gating =
-                    find_directives_dynamic_gating(cf.source.body_directives, &context.opts)
-                        .ok()
-                        .flatten()
-                        .map(|r| r.gating);
-                dynamic_gating.or_else(|| context.opts.gating.clone())
-            } else {
-                None
-            };
+            let gating = cf.gating;
             let referenced_before_declaration = if gating.is_some() {
                 has_any_gating = true;
                 matches!(&cf.source.fn_node,

@@ -20,29 +20,11 @@ pub enum CompileResult<'a> {
     Fatal { diagnostics: Diagnostics },
 }
 
-/// The outcome of a React Compiler candidate in the original source.
-#[derive(Debug)]
-pub struct FunctionCompilationOutcome {
-    pub span: Span,
-    pub kind: FunctionCompilationOutcomeKind,
-    pub reason: Option<String>,
-    pub memo_slots: Option<u32>,
-}
+pub use react_compiler_core::pipeline::{
+    FunctionCompilationOutcome, FunctionCompilationOutcomeKind,
+};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FunctionCompilationOutcomeKind {
-    Compiled,
-    Bailout,
-    Skipped,
-    OptedOut,
-    Analyzed,
-}
-
-pub enum FunctionCompile<'a> {
-    Compiled(CodegenFunction<'a>),
-    Skipped(&'static str),
-    Analyzed,
-}
+pub type FunctionCompile<'a> = react_compiler_core::pipeline::FunctionResult<CodegenFunction<'a>>;
 
 /// Codegen output for a single compiled function.
 ///

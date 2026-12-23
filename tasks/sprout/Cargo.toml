@@ -8,10 +8,6 @@ rust-version.workspace = true
 publish = false
 description = "Runtime conformance checks for React Compiler fixtures"
 
-# These imports live in the shared fixture module outside this crate's source tree.
-[package.metadata.cargo-shear]
-ignored = ["convert_case", "oxc_span"]
-
 [lints]
 workspace = true
 
@@ -26,7 +22,24 @@ oxc_codegen = { workspace = true }
 oxc_parser = { workspace = true }
 oxc_react_compiler = { workspace = true }
 oxc_semantic = { workspace = true }
-oxc_span = { workspace = true }
-convert_case = { workspace = true }
+react_compiler_test_support = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+swc_common = { workspace = true, optional = true }
+swc_ecma_ast = { workspace = true, optional = true }
+swc_ecma_codegen = { workspace = true, optional = true }
+swc_ecma_parser = { workspace = true, optional = true }
+swc_ecma_transforms_base = { workspace = true, optional = true }
+swc_ecma_visit = { workspace = true, optional = true }
+swc_react_compiler = { workspace = true, optional = true }
+
+[features]
+swc = [
+  "dep:swc_common",
+  "dep:swc_ecma_ast",
+  "dep:swc_ecma_codegen",
+  "dep:swc_ecma_parser",
+  "dep:swc_ecma_transforms_base",
+  "dep:swc_react_compiler",
+  "dep:swc_ecma_visit",
+]

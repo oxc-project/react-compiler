@@ -4,20 +4,16 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  */
-use std::borrow::Cow;
-
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{ImportDeclarationSpecifier, Program, Statement};
 use oxc_diagnostics::Diagnostics;
 use oxc_str::{CompactStr, Ident, format_ident};
+use react_compiler_core::suppression::Suppressions;
 
-use super::suppression::SuppressionRange;
 use crate::{
-    diagnostics,
-    options::{CompilerTarget, PluginOptions},
-    scope::ScopeResolver,
+    options::PluginOptions, react_compiler_hir::environment::UidTable, scope::ScopeResolver,
 };
 
 /// An import specifier tracked by ProgramContext.
@@ -28,24 +24,16 @@ pub struct NonLocalImportSpecifier<'a> {
     pub imported: Ident<'a>,
 }
 
-/// Program-wide UID collision state moved out of [`ProgramContext`] during
-/// `compile_fn` so `Environment` can check and update it with zero cloning while
-/// `ProgramContext` remains mutably available for diagnostics.
-#[derive(Default)]
-pub struct UidTable {
-    pub known_referenced_names: FxHashSet<CompactStr>,
-    pub next_counters: FxHashMap<String, u32>,
-}
-
 /// Context for the program being compiled.
 /// Tracks compiled functions, generated names, and import requirements.
 /// Equivalent to ProgramContext class in Imports.ts.
 pub struct ProgramContext<'a> {
     allocator: &'a Allocator,
     pub source_text: &'a str,
+    pub source_hash: Option<&'a str>,
     pub opts: PluginOptions,
-    pub react_runtime_module: Cow<'static, str>,
-    pub suppressions: Vec<SuppressionRange>,
+
+    pub suppressions: Suppressions<&'a str>,
     pub has_module_scope_opt_out: bool,
     /// Diagnostics (errors/warnings) accumulated during compilation. Fatality is
     /// decided separately by `panicThreshold`.
@@ -67,15 +55,15 @@ impl<'a> ProgramContext<'a> {
         allocator: &'a Allocator,
         source_text: &'a str,
         opts: PluginOptions,
-        suppressions: Vec<SuppressionRange>,
+        suppressions: Suppressions<&'a str>,
         has_module_scope_opt_out: bool,
     ) -> Self {
-        let react_runtime_module = get_react_compiler_runtime_module(&opts.target);
         Self {
             allocator,
             source_text,
+            source_hash: None,
             opts,
-            react_runtime_module,
+
             suppressions,
             has_module_scope_opt_out,
             diagnostics: Diagnostics::new(),
@@ -179,7 +167,7 @@ impl<'a> ProgramContext<'a> {
         let name = self.memo_cache_name.expect("memo cache name reserved in compile_program");
         let binding = NonLocalImportSpecifier { name, imported: Ident::from("c") };
         self.imports
-            .entry(self.react_runtime_module.to_string())
+            .entry(self.opts.target.runtime_module().to_string())
             .or_default()
             .insert("c".to_string(), binding);
     }
@@ -253,23 +241,16 @@ pub fn validate_restricted_imports(
     program: &Program,
     blocklisted: &Option<Vec<String>>,
 ) -> Option<Diagnostics> {
-    let blocklisted = match blocklisted {
-        Some(b) if !b.is_empty() => b,
-        _ => return None,
-    };
-    let restricted: FxHashSet<&str> = blocklisted.iter().map(|s| s.as_str()).collect();
-    let mut diagnostics = Diagnostics::new();
-
-    for stmt in &program.body {
-        if let Statement::ImportDeclaration(import) = stmt
-            && let Some(source) = import.source.value.as_str()
-            && restricted.contains(source)
-        {
-            diagnostics.push(diagnostics::blocklisted_import(source, import.source.span));
-        }
-    }
-
-    if diagnostics.is_empty() { None } else { Some(diagnostics) }
+    crate::options::validate_imports(
+        blocklisted.as_deref(),
+        program.body.iter().filter_map(|stmt| {
+            if let Statement::ImportDeclaration(import) = stmt {
+                Some((import.source.value.as_str()?, import.source.span))
+            } else {
+                None
+            }
+        }),
+    )
 }
 
 /// Whether the program already imports the `c` memo-cache helper from `module_name`
@@ -302,17 +283,4 @@ fn is_hook_name(name: &str) -> bool {
         && bytes[1] == b's'
         && bytes[2] == b'e'
         && bytes.get(3).is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-}
-
-/// Get the runtime module name based on the compiler target.
-pub fn get_react_compiler_runtime_module(target: &CompilerTarget) -> Cow<'static, str> {
-    match target {
-        CompilerTarget::Version(v) if v == "19" => Cow::Borrowed("react/compiler-runtime"),
-        CompilerTarget::Version(v) if v == "17" || v == "18" => {
-            Cow::Borrowed("react-compiler-runtime")
-        }
-        CompilerTarget::MetaInternal { runtime_module, .. } => Cow::Owned(runtime_module.clone()),
-        // Default to React 19 runtime for unrecognized versions
-        CompilerTarget::Version(_) => Cow::Borrowed("react/compiler-runtime"),
-    }
 }

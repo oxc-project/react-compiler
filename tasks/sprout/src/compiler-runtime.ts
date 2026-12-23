@@ -392,6 +392,4 @@ export function $structuralCheck(
 }
 
 // Fixture instrumentation is always enabled, matching the test feature gate.
-export function shouldInstrument(): boolean {
-  return true;
-}
+export const shouldInstrument = true;

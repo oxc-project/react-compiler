@@ -1,3 +1,6 @@
+// @compilationMode:"all"
+// ValidateMemoization requires Component to compile even though the JSX
+// lives inside nested callbacks and Component returns a call to outer().
 import {createContext, useContext} from 'react';
 import {ValidateMemoization} from 'shared-runtime';
 

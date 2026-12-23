@@ -1,0 +1,27 @@
+[package]
+name = "react_compiler_test_support"
+version = "0.0.0"
+publish = false
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Shared React Compiler fixture and integration test support"
+
+[lib]
+doctest = false
+
+[dependencies]
+convert_case = { workspace = true }
+cow-utils = { workspace = true, optional = true }
+oxc_diagnostics = { workspace = true, optional = true }
+oxc_span = { workspace = true }
+react_compiler_core = { workspace = true }
+insta = { workspace = true, features = ["glob"], optional = true }
+
+[features]
+# Sprout only needs the fixture pragmas.
+suite = ["dep:insta", "dep:cow-utils", "dep:oxc_diagnostics"]
+
+[lints.clippy]
+result_large_err = "allow"

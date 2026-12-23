@@ -1,33 +1,21 @@
-mod diagnostics;
-mod options;
-mod scope;
-
 mod react_compiler;
-mod react_compiler_hir;
-mod react_compiler_inference;
 mod react_compiler_lowering;
-mod react_compiler_optimization;
 mod react_compiler_reactive_scopes;
-mod react_compiler_ssa;
-mod react_compiler_typeinference;
-mod react_compiler_utils;
-mod react_compiler_validation;
+mod scope;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::Program;
 use oxc_diagnostics::Diagnostics;
 use oxc_semantic::Semantic;
+use react_compiler_core::{diagnostics, options, react_compiler_hir};
 
 use crate::react_compiler::entrypoint::{
-    imports::{
-        get_react_compiler_runtime_module, has_memo_cache_function_import,
-        validate_restricted_imports,
-    },
+    imports::{has_memo_cache_function_import, validate_restricted_imports},
     program::compile_program,
 };
 
 pub use crate::{
-    diagnostics::{ErrorCategory, LintDiagnostic},
+    diagnostics::{ErrorCategory, LintDiagnostic, LintResult},
     react_compiler::entrypoint::{
         compile_result::{
             CompileResult, FunctionCompilationOutcome, FunctionCompilationOutcomeKind,
@@ -35,35 +23,7 @@ pub use crate::{
         program::{CompileOutput, react_wrapper_callee_name, source_may_contain_hook_call},
     },
 };
-
-// Re-exported so integrations needn't depend on the upstream `react_compiler` crates.
-pub use crate::{
-    options::{
-        CompilationMode, CompilerOutputMode, CompilerTarget, DynamicGatingConfig, GatingConfig,
-        PanicThreshold, PluginOptions,
-    },
-    react_compiler_hir::{
-        Effect,
-        environment_config::{
-            EnvironmentConfig, ExhaustiveEffectDepsMode, ExternalFunctionConfig, HookConfig,
-            InstrumentationConfig,
-        },
-        type_config::{
-            AliasingEffectConfig, AliasingSignatureConfig, ApplyArgConfig, BuiltInTypeRef,
-            FunctionTypeConfig, HookTypeConfig, ObjectTypeConfig, TypeConfig, TypeReferenceConfig,
-            ValueKind, ValueReason,
-        },
-    },
-    react_compiler_utils::FxIndexMap,
-};
-
-pub struct LintResult {
-    /// Errors and warnings produced by the compile, paired with their
-    /// [`ErrorCategory`] for routing to category-specific lint rules.
-    pub diagnostics: Vec<LintDiagnostic>,
-    /// Whether compilation was aborted according to `panic_threshold`.
-    pub fatal: bool,
-}
+pub use react_compiler_core::config::*;
 
 /// Run the React Compiler on a pre-parsed program.
 ///
@@ -109,13 +69,7 @@ pub fn compile_with_outcomes<'a>(
     let start = outcomes.len();
     let result = run_compiler::<true>(program, semantic, allocator, options, Some(outcomes));
     if matches!(result, CompileResult::Fatal { .. }) {
-        for outcome in &mut outcomes[start..] {
-            if outcome.kind == FunctionCompilationOutcomeKind::Compiled {
-                outcome.kind = FunctionCompilationOutcomeKind::Skipped;
-                outcome.reason = Some("File compilation aborted".to_owned());
-                outcome.memo_slots = None;
-            }
-        }
+        FunctionCompilationOutcome::abort_file(&mut outcomes[start..]);
     }
     result
 }
@@ -128,8 +82,7 @@ fn run_compiler<'a, const EMIT: bool>(
     outcomes: Option<&mut Vec<FunctionCompilationOutcome>>,
 ) -> CompileResult<'a> {
     // Check for existing runtime imports (file already compiled).
-    if has_memo_cache_function_import(program, &get_react_compiler_runtime_module(&options.target))
-    {
+    if has_memo_cache_function_import(program, options.target.runtime_module()) {
         return CompileResult::Success { output: None, diagnostics: Diagnostics::default() };
     }
 
@@ -167,6 +120,23 @@ pub fn lint<'a>(
             CompileResult::Success { diagnostics, .. } => (diagnostics, false),
             CompileResult::Fatal { diagnostics } => (diagnostics, true),
         };
-    let diagnostics = diagnostics.into_vec().into_iter().map(diagnostics::categorize).collect();
-    LintResult { diagnostics, fatal }
+    LintResult::new(diagnostics, fatal)
+}
+
+/// Lower a single semantic node for the cross-frontend HIR comparison.
+/// The native scope adapter and preserved syntax never leave this crate.
+#[doc(hidden)]
+#[cfg(feature = "internal_testing")]
+pub fn lower_for_test<'a>(
+    semantic: &Semantic<'_>,
+    node: oxc_ast::AstKind<'a>,
+    env: &mut react_compiler_hir::environment::Environment<'a>,
+) -> react_compiler_core::frontend::LowerInnerResult<'a> {
+    use react_compiler_lowering::{FunctionNode, lower};
+    let function = match node {
+        oxc_ast::AstKind::Function(f) => FunctionNode::Function(f),
+        oxc_ast::AstKind::ArrowFunctionExpression(a) => FunctionNode::Arrow(a),
+        _ => unreachable!("expected a function node"),
+    };
+    lower(&function, &scope::ScopeResolver::new(semantic), env).map(|(hir, _)| hir)
 }

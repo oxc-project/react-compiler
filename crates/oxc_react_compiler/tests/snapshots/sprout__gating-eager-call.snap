@@ -1,0 +1,45 @@
+---
+source: crates/oxc_react_compiler/tests/snapshot.rs
+input_file: crates/oxc_react_compiler/fixtures/sprout/gating-eager-call.js
+---
+import { c as _c } from "react/compiler-runtime";
+import { isForgetEnabled_Fixtures } from "ReactForgetFeatureFlag";
+// @gating
+// Calling the hoisted declaration during module initialization must not
+// read an uninitialized gate. A later render uses the selected branch.
+const early = Greeting({ name: "early" });
+function Greeting_optimized(t0) {
+	const $ = _c(2);
+	const { name } = t0;
+	let t1;
+	if ($[0] !== name) {
+		t1 = <span>{name}</span>;
+		$[0] = name;
+		$[1] = t1;
+	} else {
+		t1 = $[1];
+	}
+	return t1;
+}
+if (isForgetEnabled_Fixtures()) Greeting_selected = Greeting_optimized;
+function Greeting_selected({ name }) {
+	return <span>{name}</span>;
+}
+function Greeting(arg0) {
+	return Greeting_selected(arg0);
+}
+export const FIXTURE_ENTRYPOINT = {
+	fn: isForgetEnabled_Fixtures() ? (props) => {
+		const $ = _c(2);
+		let t0;
+		if ($[0] !== props) {
+			t0 = <div>{early}<Greeting {...props} /></div>;
+			$[0] = props;
+			$[1] = t0;
+		} else {
+			t0 = $[1];
+		}
+		return t0;
+	} : (props) => <div>{early}<Greeting {...props} /></div>,
+	params: [{ name: "later" }]
+};

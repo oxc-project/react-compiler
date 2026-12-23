@@ -1,5 +1,4 @@
-//! Deterministic correctness and allocation regression tests for feature-gated
-//! pipeline collapse, move-based RPO, and inline `SmallVec` HIR ID visitors.
+//! Allocation bounds for the OXC compiler and lint entrypoints.
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -12,14 +11,11 @@ use std::{
 };
 
 use oxc_allocator::Allocator;
-use oxc_codegen::Codegen;
 use oxc_parser::Source;
-use oxc_react_compiler::{
-    CompilationMode, CompileResult, CompilerOutputMode, ExhaustiveEffectDepsMode, PluginOptions,
-    compile, lint,
-};
+use oxc_react_compiler::{CompileResult, PluginOptions, compile, lint};
 use oxc_semantic::SemanticBuilder;
 use oxc_span::SourceType;
+use react_compiler_test_support::pipeline::oxlint_options;
 
 static SYSTEM: System = System;
 static SERIAL_LOCK: Mutex<()> = Mutex::new(());
@@ -106,203 +102,6 @@ fn warm_up_statics() {
         let _ = compile(&parsed.program, &semantic, &allocator, PluginOptions::default());
         let _ = lint(&parsed.program, &semantic, &allocator, oxlint_options());
     });
-}
-
-fn oxlint_options() -> PluginOptions {
-    let mut opts = PluginOptions {
-        compilation_mode: CompilationMode::Infer,
-        output_mode: Some(CompilerOutputMode::Lint),
-        lint_skip_reactive_scope_passes: true,
-        ..PluginOptions::default()
-    };
-    opts.environment.validate_hooks_usage = true;
-    opts.environment.validate_exhaustive_memoization_dependencies = true;
-    opts.environment.validate_exhaustive_effect_dependencies = ExhaustiveEffectDepsMode::All;
-    opts.environment.validate_ref_access_during_render = true;
-    opts.environment.validate_no_set_state_in_render = true;
-    opts.environment.validate_no_set_state_in_effects = true;
-    opts.environment.validate_no_jsx_in_try_statements = true;
-    opts.environment.validate_no_impure_functions_in_render = true;
-    opts.environment.validate_static_components = true;
-    opts.environment.validate_no_freezing_known_mutable_functions = true;
-    opts.environment.validate_no_void_use_memo = true;
-    opts.environment.validate_no_derived_computations_in_effects = true;
-    opts.environment.validate_no_capitalized_calls = Some(vec!["AllowedHelper".to_owned()]);
-    opts
-}
-
-fn run_compile_code(source: &str, options: PluginOptions) -> (Option<String>, Vec<String>, bool) {
-    let allocator = Allocator::new_in_parent(&SYSTEM);
-    let parsed = Source::from_str(source, SourceType::tsx().with_module(true), &allocator).parse();
-    assert!(parsed.diagnostics.is_empty(), "parse failed: {:?}", parsed.diagnostics);
-    let mut program = parsed.program;
-    let res = {
-        let semantic = SemanticBuilder::new().with_build_nodes(true).build(&program).semantic;
-        compile(&program, &semantic, &allocator, options)
-    };
-    match res {
-        CompileResult::Success { output, diagnostics } => {
-            let code = output.map(|out| {
-                out.transform(&mut program);
-                Codegen::new().build(&program).code
-            });
-            let msgs = diagnostics.iter().map(|d| d.message.to_string()).collect();
-            (code, msgs, false)
-        }
-        CompileResult::Fatal { diagnostics } => {
-            let msgs = diagnostics.iter().map(|d| d.message.to_string()).collect();
-            (None, msgs, true)
-        }
-    }
-}
-
-fn run_lint_messages(source: &str, options: PluginOptions) -> Vec<String> {
-    let allocator = Allocator::new_in_parent(&SYSTEM);
-    let parsed = Source::from_str(source, SourceType::tsx().with_module(true), &allocator).parse();
-    assert!(parsed.diagnostics.is_empty(), "parse failed: {:?}", parsed.diagnostics);
-    let semantic = SemanticBuilder::new().with_build_nodes(true).build(&parsed.program).semantic;
-    let res = lint(&parsed.program, &semantic, &allocator, options);
-    res.diagnostics.iter().map(|d| d.diagnostic.message.to_string()).collect()
-}
-
-#[test]
-fn labeled_breaks_and_early_returns_preserve_rf_features() {
-    let src = r"
-export function LabeledComponent(props: any) {
-  let out = 0;
-  outer: {
-    if (props.skip) {
-      break outer;
-    }
-    if (props.early) {
-      return <span>early</span>;
-    }
-    out = props.value + 1;
-  }
-  return <div>{out}</div>;
-}
-";
-    let (code, diags, fatal) = run_compile_code(src, PluginOptions::default());
-    assert!(!fatal, "unexpected fatal error: {diags:?}");
-    assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
-    let code = code.expect("expected component to compile");
-    assert!(code.contains("_c("), "expected memoized output, got:\n{code}");
-    assert!(!code.contains("outer:"), "unused label should still be pruned:\n{code}");
-}
-
-#[test]
-fn feature_gates_preserve_manual_memo_and_lint_validations() {
-    let void_memo_src = r"
-import { useMemo } from 'react';
-export function VoidMemo(props: any) {
-  useMemo(() => {
-    console.log(props.x);
-  }, [props.x]);
-  return <div>{props.x}</div>;
-}
-";
-    let msgs = run_lint_messages(void_memo_src, oxlint_options());
-    assert!(!msgs.is_empty(), "useMemo returning void must still report a diagnostic");
-
-    let aliased_memo_src = r"
-import { useMemo as myMemo } from 'react';
-export function AliasedMemo(props: any) {
-  const val = myMemo(() => ({ a: props.x + 1 }), []);
-  return <div>{val.a}</div>;
-}
-";
-    let msgs = run_lint_messages(aliased_memo_src, oxlint_options());
-    assert!(
-        !msgs.is_empty(),
-        "aliased useMemo with missing dependency must still trigger drop_manual_memoization + exhaustive deps"
-    );
-
-    let try_jsx_src = r"
-export function TryJsx(props: any) {
-  try {
-    return <div>{props.a}</div>;
-  } catch {
-    return <span>fallback</span>;
-  }
-}
-";
-    let msgs = run_lint_messages(try_jsx_src, oxlint_options());
-    assert!(!msgs.is_empty(), "JSX inside try must still be reported under lint");
-
-    let cap_call_src = r"
-export function CapCalls(props: any) {
-  const okBuiltin = Array(props.n);
-  const okAllowed = AllowedHelper(props.n);
-  const bad = CustomWidget(props.n);
-  return <div>{okBuiltin.length + okAllowed + bad}</div>;
-}
-";
-    let msgs = run_lint_messages(cap_call_src, oxlint_options());
-    assert_eq!(msgs.len(), 1, "expected exactly 1 capitalized-call diagnostic, got: {msgs:?}");
-    assert!(
-        msgs[0].contains("Capitalized") || msgs[0].contains("CustomWidget"),
-        "unexpected diagnostic message: {msgs:?}"
-    );
-}
-
-#[test]
-fn feature_gates_preserve_reassigned_locals_and_params_in_closures() {
-    let local_reassign = r"
-export function LocalReassign(props: any) {
-  let x = props.a;
-  const onClick = () => {
-    x = 2;
-  };
-  return <button onClick={onClick}>{x}</button>;
-}
-";
-    let msgs = run_lint_messages(local_reassign, oxlint_options());
-    assert!(!msgs.is_empty(), "reassigned local in closure must still be flagged");
-
-    let param_reassign = r"
-export function ParamReassign(props: any) {
-  const onClick = () => {
-    props = { a: 1 };
-  };
-  return <button onClick={onClick}>{props.a}</button>;
-}
-";
-    let msgs = run_lint_messages(param_reassign, oxlint_options());
-    assert!(!msgs.is_empty(), "reassigned parameter in closure must still be flagged");
-}
-
-#[test]
-fn iife_inlining_and_unreachable_hoisted_fn_rpo_stay_sound() {
-    let iife_src = r"
-export function WithIife(props: any) {
-  const items = (() => {
-    const arr = [];
-    for (let i = 0; i < props.n; i++) {
-      arr.push(i + props.base);
-    }
-    return arr;
-  })();
-  return <div>{items.length}</div>;
-}
-";
-    let (code, diags, fatal) = run_compile_code(iife_src, PluginOptions::default());
-    assert!(!fatal, "unexpected fatal error: {diags:?}");
-    assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
-    assert!(code.is_some(), "IIFE component should compile cleanly");
-
-    let unreachable_fn_src = r"
-export function UnreachableHoisted(props: any) {
-  return <div>{helper(props.a)}</div>;
-  function helper(v: any) {
-    return v + 1;
-  }
-}
-";
-    let (_code, diags, _fatal) = run_compile_code(unreachable_fn_src, PluginOptions::default());
-    assert!(
-        !diags.is_empty(),
-        "unreachable block containing hoisted function must still report Todo diagnostic"
-    );
 }
 
 #[test]

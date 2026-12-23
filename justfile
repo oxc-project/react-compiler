@@ -26,7 +26,7 @@ check:
   cargo check --workspace --all-targets --all-features --locked
 
 test:
-  cargo test --workspace --all-features
+  cargo test --workspace --all-features --locked
 
 lint:
   cargo clippy --workspace --all-targets --all-features -- --deny warnings
@@ -40,11 +40,11 @@ napi:
   pnpm --filter oxc-transform-react build-test
   pnpm --filter oxc-transform-react test
 
-# Import oxc commits that touched crates/oxc_react_compiler (default: up to oxc main).
+# Import oxc commits that touched the mirrored compiler crates (default: up to oxc main).
 sync-from-oxc *rev:
   scripts/sync-from-oxc.sh {{rev}}
 
-# Export this repo's crates/oxc_react_compiler commits onto a branch in the ../oxc-sync worktree.
+# Export this repo's mirrored compiler commits onto a branch in the ../oxc-sync worktree.
 sync-to-oxc *base:
   scripts/sync-to-oxc.sh {{base}}
 

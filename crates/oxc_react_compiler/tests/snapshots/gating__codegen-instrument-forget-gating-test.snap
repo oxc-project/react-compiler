@@ -7,6 +7,7 @@ import { c as _c } from "react/compiler-runtime";
 import { isForgetEnabled_Fixtures } from "ReactForgetFeatureFlag";
 const Bar = isForgetEnabled_Fixtures() ? function Bar(props) {
 	"use forget";
+	if (DEV && shouldInstrument) useRenderCounter("Bar", "");
 	const $ = _c(2);
 	let t0;
 	if ($[0] !== props.bar) {
@@ -26,6 +27,7 @@ function NoForget(props) {
 }
 const Foo = isForgetEnabled_Fixtures() ? function Foo(props) {
 	"use forget";
+	if (DEV && shouldInstrument) useRenderCounter("Foo", "");
 	const $ = _c(3);
 	if (props.bar < 0) {
 		return props.children;
