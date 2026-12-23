@@ -10,10 +10,8 @@
 //! flow (Invariant/Config checks, panic-threshold severity) without a parallel
 //! data model.
 //!
-//! Errors "thrown" by a pass (TS: exceptions escaping a pass) propagate as a
-//! single `Err(OxcDiagnostic)`; errors accumulated on the Environment and
-//! returned at the end of the pipeline travel as
-//! [`Diagnostics`](oxc_diagnostics::Diagnostics).
+//! A pass that stops on an error returns `Err(OxcDiagnostic)`. The pipeline
+//! returns errors collected in the environment as [`Diagnostics`].
 
 use std::fmt::{Debug, Display};
 
