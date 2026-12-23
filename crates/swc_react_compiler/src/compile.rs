@@ -58,6 +58,9 @@ impl SymbolNames for Names {
 struct Context {
     options: PluginOptions,
     report: CompileReport,
+    // Roots have separate arenas. Keep only owned suffix counters across
+    // roots so each outlined helper starts at the next unused candidate.
+    next_counters: FxHashMap<String, u32>,
 }
 
 impl PipelineContext for Context {
@@ -613,7 +616,6 @@ impl File<'_> {
     ) -> Result<FunctionResult<Emission>, Diagnostics> {
         let File { base, source, top, unresolved, features, runtime, .. } = *self;
         let Target { function, private, helper_scope } = target;
-        env.set_uid_table(UidTable::default());
         env.memo_cache_name = Some(Ident::from_str_in(runtime, &env.allocator));
         if !self.emit || env.output_mode == OutputMode::Lint {
             return pipeline::run::<false, _>(
@@ -624,47 +626,62 @@ impl File<'_> {
                 |_, _, _, _, _| unreachable!(),
             );
         }
-        pipeline::run::<true, _>(hir, env, names, context, |func, env, identifiers, fbt, opts| {
-            let entries = env.take_outlined_functions();
-            for entry in &entries {
-                if let Some(name) = entry.func.id {
-                    scopes.external.insert(name.as_str().into(), helper_scope);
+        env.set_uid_table(UidTable {
+            next_counters: std::mem::take(&mut context.next_counters),
+            ..UidTable::default()
+        });
+        let result = pipeline::run::<true, _>(
+            hir,
+            env,
+            names,
+            context,
+            |func, env, identifiers, fbt, opts| {
+                let entries = env.take_outlined_functions();
+                for entry in &entries {
+                    if let Some(name) = entry.func.id {
+                        scopes.external.insert(name.as_str().into(), helper_scope);
+                    }
                 }
-            }
-            let bindings = codegen::Bindings {
-                base,
-                features,
-                types: &scopes.types,
-                source,
-                top,
-                unresolved,
-                helper_scope,
-                external: &scopes.external,
-                names,
-                fbt: &fbt,
-                options: opts,
-                locals: vec![std::cell::Cell::new(SyntaxContext::empty()); env.identifiers.len()],
-            };
-            let mut output = codegen::generate(
-                func,
-                env,
-                identifiers,
-                Some(runtime),
-                &bindings,
-                function,
-                private,
-            )?;
-            let mut outlined = Vec::with_capacity(entries.len());
-            let mut components = Vec::new();
-            for entry in entries {
-                if let Some(kind) = entry.fn_type {
-                    components.push((outlined.len(), kind));
+                let bindings = codegen::Bindings {
+                    base,
+                    features,
+                    types: &scopes.types,
+                    source,
+                    top,
+                    unresolved,
+                    helper_scope,
+                    external: &scopes.external,
+                    names,
+                    fbt: &fbt,
+                    options: opts,
+                    locals: vec![
+                        std::cell::Cell::new(SyntaxContext::empty());
+                        env.identifiers.len()
+                    ],
+                };
+                let mut output = codegen::generate(
+                    func,
+                    env,
+                    identifiers,
+                    Some(runtime),
+                    &bindings,
+                    function,
+                    private,
+                )?;
+                let mut outlined = Vec::with_capacity(entries.len());
+                let mut components = Vec::new();
+                for entry in entries {
+                    if let Some(kind) = entry.fn_type {
+                        components.push((outlined.len(), kind));
+                    }
+                    bindings.outlined(&entry.func, env, &mut outlined)?;
                 }
-                bindings.outlined(&entry.func, env, &mut outlined)?;
-            }
-            outlined.append(&mut output.factories);
-            Ok(Emission { output, outlined, components })
-        })
+                outlined.append(&mut output.factories);
+                Ok(Emission { output, outlined, components })
+            },
+        );
+        context.next_counters = env.take_uid_table().unwrap().next_counters;
+        result
     }
 
     // Match OXC's compile_outlined_functions. Re-lower only extracted JSX
