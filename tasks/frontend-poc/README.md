@@ -30,6 +30,106 @@ The shared [emitter](../../crates/react_compiler_core/src/codegen.rs) uses
 static dispatch. Each adapter builds its own AST directly. See the
 [SWC API and limitations](../../crates/swc_react_compiler/README.md).
 
+## Native OXC, native SWC and the text round trip
+
+```sh
+cargo build --locked --release -p frontend-poc --bin bench_frontends
+python3 tasks/frontend-poc/bench_frontends.py --runs 4 --samples 16
+```
+
+[The Rust driver](src/bin/bench_frontends.rs) times the same source strings
+in one release executable. End-to-end time starts with source in memory and
+ends with a printed string. The inner timer measures the compiler integration
+once the host has its input AST.
+
+| Path       | Before the inner timer          | Inside the inner timer                                                                            | After the inner timer |
+| ---------- | ------------------------------- | ------------------------------------------------------------------------------------------------- | --------------------- |
+| Native OXC | OXC parse and semantic analysis | Compile and transform the OXC program                                                             | OXC print             |
+| Native SWC | SWC parse and resolve           | Compile directly into the resolved SWC program                                                    | SWC fixer and print   |
+| Bridge     | SWC parse and resolve           | SWC print, OXC parse, semantic analysis, compile, transform and print, then SWC parse and resolve | SWC fixer and print   |
+| Deferred   | SWC parse                       | Same round trip as Bridge                                                                         | SWC fixer and print   |
+
+The bridge models a bundler that already resolved its SWC AST. Deferred
+allows a host to skip the first resolution. Both return a resolved SWC AST
+for downstream transforms. The initial SWC print uses the pristine parser
+tree. Neither bridge runs a fixer on that input. Both always make the round
+trip, including on modules that ultimately have no rewrites. A bundler able
+to skip such modules entirely would avoid that cost.
+
+### Matching the work
+
+The driver checks each module before timing. It uses OXC's
+`compile_with_outcomes` to compare compiled root counts, memo slots and
+diagnostic counts with SWC. Each printed result is parsed, semantically
+checked and printed again with OXC. Only matching normalized output and
+counts qualify. This checks syntax and compiler work, without proving runtime
+equivalence. Timed OXC calls use `compile`. Every timed output is hashed
+outside the timers and checked against its own preflight result.
+
+Of 1,852 compiler fixtures accepted as JS/JSX modules by SWC, **1,452**
+qualified. The 1,005 rewritten modules contain 1,229 compiled roots and
+5,086 memo slots. The other 447 had no successful rewrites. The first
+difference for each excluded module was compiled root count (135), memo
+slots (4), diagnostic count (20), or normalized native output (241).
+Separately, 32 of the 34 focused fixtures qualified. The other two differed
+in compiled root count. All five generated workloads qualified.
+
+The corpus uses OXC's all-functions mode and selects every outer root on
+SWC. Generated modules and the focused selection fixture use OXC inference
+and explicit SWC offsets. In the sparse module, only the final 20 of 200
+functions have uppercase names. SWC assumes selection is supplied by the
+host. The timings exclude disk I/O, comment preservation, source maps and
+preflight checks. They cover JS and JSX with default compiler options.
+
+[The measurement script](bench_frontends.py) checks input and output
+fingerprints across fresh processes. Each process discards four warmups,
+then balances execution order across groups of four samples. Corpus totals
+sum the rewritten and unchanged batches within each sample before computing
+medians. Time saved is the median of `100 × (1 − native SWC / bridge)` for
+paired samples. Positive values favor native SWC.
+
+### Same-input results on arm64 macOS
+
+Rust 1.100.1, workspace release profile, 64 measured samples per path in
+four processes. All times are median milliseconds per batch. Savings compare
+native SWC against each bridge. The last two columns use paired percentages,
+which can differ from ratios of the displayed medians.
+
+#### Source to printed output
+
+| Workload                      |     OXC |     SWC |  Bridge | Deferred | Saved vs Bridge | Saved vs Deferred |
+| ----------------------------- | ------: | ------: | ------: | -------: | --------------: | ----------------: |
+| All matched compiler fixtures | 120.204 | 126.080 | 146.802 |  145.912 |          13.99% |            13.33% |
+| With rewrites                 |  92.997 |  97.792 | 114.813 |  114.231 |          14.72% |            14.15% |
+| Without rewrites              |  27.146 |  28.276 |  31.919 |   31.610 |          11.35% |            10.48% |
+| Focused fixtures              |   1.215 |   1.296 |   1.571 |    1.548 |          16.23% |            15.83% |
+| JSX                           |   2.911 |   3.540 |   3.871 |    3.839 |           9.13% |             7.98% |
+| Callbacks                     |   7.339 |   8.374 |   9.526 |    9.449 |          12.00% |            11.31% |
+| Control flow                  |  18.785 |  19.356 |  20.690 |   20.581 |           6.08% |             6.26% |
+| Destructuring and literals    |   6.275 |   7.278 |   8.046 |    8.023 |           9.93% |             9.38% |
+| 20 of 200 selected            |   0.406 |   0.574 |   0.861 |    0.832 |          33.42% |            31.15% |
+
+#### Compiler integration from the host AST
+
+| Workload                      |     OXC |     SWC |  Bridge | Deferred | Saved vs Bridge | Saved vs Deferred |
+| ----------------------------- | ------: | ------: | ------: | -------: | --------------: | ----------------: |
+| All matched compiler fixtures | 109.979 | 112.811 | 134.625 |  135.000 |          16.11% |            16.21% |
+| With rewrites                 |  85.244 |  87.109 | 104.936 |  105.241 |          16.93% |            17.11% |
+| Without rewrites              |  24.677 |  25.700 |  29.592 |   29.653 |          13.14% |            13.26% |
+| Focused fixtures              |   1.076 |   1.138 |   1.428 |    1.423 |          18.90% |            19.36% |
+| JSX                           |   2.711 |   3.085 |   3.432 |    3.425 |          10.72% |            10.16% |
+| Callbacks                     |   6.926 |   7.372 |   8.561 |    8.541 |          13.90% |            13.65% |
+| Control flow                  |  18.243 |  18.416 |  19.769 |   19.739 |           6.50% |             6.96% |
+| Destructuring and literals    |   5.908 |   6.396 |   7.223 |    7.265 |          11.75% |            11.81% |
+| 20 of 200 selected            |   0.289 |   0.346 |   0.642 |    0.635 |          45.03% |            44.96% |
+
+For the matched corpus the middle 50% of paired end-to-end savings was
+13.62–14.54% against Bridge and 12.89–13.84% against Deferred. Starting
+from a resolved SWC AST, the middle 50% of integration savings was
+15.79–16.49%. Sparse selection benefits most because the bridge prints
+and reparses the entire module even when most functions stay untouched.
+The native OXC path had the lowest source-to-source median on these inputs.
+
 ## End-to-end SWC benchmark
 
 Build [bench_swc](src/bin/bench_swc.rs) with each compiler revision and save
@@ -40,8 +140,8 @@ cargo build -p frontend-poc --release --locked --bin bench_swc
 python3 tasks/frontend-poc/compare.py /path/to/baseline target/release/bench_swc --swc --runs 8 --pairs 10
 ```
 
-To reproduce the two-pass baseline, copy `src/bin/bench_swc.rs` and
-`src/corpus.rs` into the same paths under `tasks/frontend-poc` in a separate
+To reproduce the two-pass baseline, copy `src/bin/bench_swc.rs`,
+`src/bin/bench_inputs/` and `src/corpus.rs` into the same paths under `tasks/frontend-poc` in a separate
 checkout of `4394c4d`. Omit the two marks from the call to `compile_components`
 there and insert the following before reading `compile_start.elapsed()`.
 Build that checkout with its own target directory.

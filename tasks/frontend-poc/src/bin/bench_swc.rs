@@ -1,10 +1,7 @@
 //! End-to-end SWC measurement. Use compare.py --swc with two release builds.
 use std::{
-    fmt::Write as _,
-    fs,
     hash::{DefaultHasher, Hash, Hasher},
     io::{self, BufRead, Write},
-    path::Path,
     time::Instant,
 };
 
@@ -13,58 +10,8 @@ use swc_ecma_ast::Program;
 use swc_ecma_parser::{EsSyntax, Syntax, parse_file_as_module};
 use swc_ecma_transforms_base::{fixer::fixer, resolver};
 
-struct Input {
-    source: String,
-    select_from: u32,
-}
-
-fn components(template: &str, name: &str, skip: usize) -> Input {
-    let (prefix, suffix) = template.split_once(name).unwrap();
-    let mut source = String::from("import {View, Child, pickItem} from './ui';\n");
-    let mut select_from = 0;
-    for i in 0..200 {
-        if i == skip {
-            select_from = source.len() as u32;
-        }
-        writeln!(source, "{prefix}{name}{i}{suffix}").unwrap();
-    }
-    Input { source, select_from }
-}
-
-fn fixtures() -> Vec<Input> {
-    let mut paths = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("codegen/fixtures"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "jsx"))
-        .collect::<Vec<_>>();
-    paths.sort();
-    paths
-        .into_iter()
-        .map(|path| Input {
-            source: fs::read_to_string(&path).unwrap(),
-            select_from: u32::from(path.file_stem().unwrap() == "selected"),
-        })
-        .collect()
-}
-
-// Establish the input set once, without using the compiler to filter it.
-// Reparse every module inside the timed region on every iteration.
-fn corpus() -> Vec<Input> {
-    let dir =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/oxc_react_compiler/fixtures");
-    let syntax = Syntax::Es(EsSyntax { jsx: true, ..Default::default() });
-    frontend_poc::corpus::javascript_files(&dir)
-        .into_iter()
-        .filter_map(|path| {
-            let source = fs::read_to_string(path).unwrap();
-            let map = SourceMap::default();
-            let file = map.new_source_file(FileName::Anon.into(), source.clone());
-            let mut errors = Vec::new();
-            parse_file_as_module(&file, syntax, Default::default(), None, &mut errors).ok()?;
-            errors.is_empty().then_some(Input { source, select_from: 0 })
-        })
-        .collect()
-}
+mod bench_inputs;
+use bench_inputs::Input;
 
 fn measure(batch: &[Input]) -> [u128; 7] {
     let mut total = 0;
@@ -120,16 +67,7 @@ fn measure(batch: &[Input]) -> [u128; 7] {
 }
 
 fn main() {
-    let jsx = include_str!("../../codegen/fixtures/props.jsx");
-    let batches = [
-        fixtures(),
-        vec![components(jsx, "Card", 0)],
-        vec![components(include_str!("../../codegen/fixtures/callback.jsx"), "List", 0)],
-        vec![components(include_str!("../../codegen/fixtures/control-flow.jsx"), "Summary", 0)],
-        vec![components(include_str!("../../codegen/fixtures/data.jsx"), "Data", 0)],
-        vec![components(jsx, "Card", 180)],
-        corpus(),
-    ];
+    let batches = bench_inputs::batches("Card");
     let sample = || {
         let result = batches.each_ref().map(|b| measure(b));
         for row in &result[1..5] {
