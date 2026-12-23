@@ -35,6 +35,7 @@ pub struct NonLocalImportSpecifier<'a> {
 pub struct ProgramContext<'a> {
     allocator: &'a Allocator,
     pub source_text: &'a str,
+    pub source_hash: Option<&'a str>,
     pub opts: PluginOptions,
     pub react_runtime_module: Cow<'static, str>,
     pub suppressions: Vec<SuppressionRange>,
@@ -66,6 +67,7 @@ impl<'a> ProgramContext<'a> {
         Self {
             allocator,
             source_text,
+            source_hash: None,
             opts,
             react_runtime_module,
             suppressions,

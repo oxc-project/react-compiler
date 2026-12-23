@@ -58,8 +58,26 @@ The adapter accepts the shared Rust `PluginOptions`. It passes the environment
 to the lowering and optimization passes once per file. Supported settings
 include React 17/18/19 or a custom runtime, opt-out directives, suppression
 rules, panic thresholds, client, SSR and lint modes, and `no_emit`. Lint
-mode leaves the program untouched. Static and dynamic gating, hook guards,
-instrumentation and source hash resets return an error before any mutation.
+mode leaves the program untouched.
+
+### Gates and development options
+
+- Set `gating` to the module and export of a zero-argument feature gate.
+  The gate runs once per compiled definition. A false result uses the
+  original function. For earlier references such as `memo(Card)`, a hoisted
+  wrapper preserves the binding. As in OXC, calling the wrapper before the
+  declaration runs can read the gate result before it initializes.
+- Set `dynamic_gating.source` to allow `"use memo if(showCard)"`. This
+  imports `showCard` from that module and overrides the static gate.
+- On the client, `environment.enable_emit_hook_guards` wraps the body and
+  recognized hook calls in dispatcher guards with `finally` cleanup.
+  `environment.enable_emit_instrument_forget` calls the counter for named
+  roots with the function name and SWC filename (empty for anonymous files).
+  Supply an imported boolean flag, a global flag, or both. When both are
+  configured, both must be true.
+- `environment.enable_reset_cache_on_source_file_changes` reserves the first
+  memo slot for a hash of the original source. Even a comment-only edit
+  invalidates every slot on the next render. Leave this off in production.
 
 ### Types, comments and source maps
 

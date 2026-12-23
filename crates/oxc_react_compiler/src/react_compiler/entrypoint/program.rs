@@ -27,8 +27,6 @@ use crate::react_compiler_lowering::FunctionNode;
 use crate::scope::ScopeResolver;
 use oxc_allocator::{Allocator, ArenaBox, ArenaVec, CloneIn, GetAddress, GetAllocator};
 use oxc_semantic::{AstNodes, NodeId, Scoping, Semantic, SemanticBuilder};
-use oxc_syntax::identifier::is_identifier_name;
-use oxc_syntax::keyword::is_reserved_keyword;
 use oxc_syntax::scope::ScopeId;
 use oxc_syntax::symbol::SymbolId;
 
@@ -115,78 +113,15 @@ fn try_find_directive_enabling_memoization<'a>(
     }
 }
 
-/// Result of a dynamic gating directive parse.
-struct DynamicGatingResult<'a> {
-    directive: &'a str,
-    gating: GatingConfig,
-}
-
-/// Check for dynamic gating directives like `use memo if(identifier)`.
-/// Returns the directive and gating config if found, or an error if malformed.
 fn find_directives_dynamic_gating<'a>(
     directives: &[BodyDirective<'a>],
     opts: &PluginOptions,
-) -> Result<Option<DynamicGatingResult<'a>>, Diagnostics> {
-    let dynamic_gating = match &opts.dynamic_gating {
-        Some(dg) => dg,
-        None => return Ok(None),
-    };
-
-    let mut errors = Diagnostics::new();
-    let mut matches: Vec<(&'a str, String, Span)> = Vec::new();
-
-    for directive in directives {
-        if let Some(ident) = parse_dynamic_gating_directive(directive.value.as_str()) {
-            if is_valid_identifier(ident) {
-                matches.push((directive.value.as_str(), ident.to_string(), directive.span));
-            } else {
-                errors.push(diagnostics::invalid_gating_directive(
-                    directive.value.as_str(),
-                    directive.span,
-                ));
-            }
-        }
-    }
-
-    if !errors.is_empty() {
-        return Err(errors);
-    }
-
-    if matches.len() > 1 {
-        let names: Vec<&str> = matches.iter().map(|(directive, _, _)| *directive).collect();
-        let spans = matches.iter().map(|(_, _, span)| *span);
-        return Err(Diagnostics::from(diagnostics::multiple_gating_directives(&names, spans)));
-    }
-
-    if matches.len() == 1 {
-        Ok(Some(DynamicGatingResult {
-            directive: matches[0].0,
-            gating: GatingConfig {
-                source: dynamic_gating.source.clone(),
-                import_specifier_name: matches[0].1.clone(),
-            },
-        }))
-    } else {
-        Ok(None)
-    }
-}
-
-/// Parse a `use memo if(<condition>)` directive, returning the condition.
-/// Exact equivalent of the TS DYNAMIC_GATING_DIRECTIVE regex
-/// `^use memo if\(([^\)]*)\)$`: the condition may not contain `)` and the
-/// directive must end at the closing paren.
-fn parse_dynamic_gating_directive(value: &str) -> Option<&str> {
-    let condition = value.strip_circumfix("use memo if(", ')')?;
-    if condition.contains(')') {
-        return None;
-    }
-    Some(condition)
-}
-
-/// Check if a string is a valid JavaScript identifier that is not a reserved
-/// word (matching Babel's `isValidIdentifier`).
-fn is_valid_identifier(s: &str) -> bool {
-    is_identifier_name(s) && !is_reserved_keyword(s)
+) -> Result<Option<react_compiler_core::options::DynamicGatingResult<'a>>, Diagnostics> {
+    let Some(config) = &opts.dynamic_gating else { return Ok(None) };
+    react_compiler_core::options::dynamic_gate(
+        directives.iter().map(|d| (d.value.as_str(), d.span)),
+        config,
+    )
 }
 
 // -----------------------------------------------------------------------
@@ -2669,10 +2604,10 @@ impl<'a> oxc_ast_visit::VisitMut<'a> for OxcVisitor<'a, '_> {
                         func.generator,
                         func.r#async,
                         false,
-                        None,
-                        None,
+                        func.type_parameters.clone_in_with_semantic_ids(ast.allocator()),
+                        func.this_param.clone_in_with_semantic_ids(ast.allocator()),
                         func.params.clone_in_with_semantic_ids(ast.allocator()),
-                        None,
+                        func.return_type.clone_in_with_semantic_ids(ast.allocator()),
                         func.body.clone_in_with_semantic_ids(ast.allocator()),
                         ast,
                     );
@@ -3392,47 +3327,57 @@ pub fn compile_program<'a, const EMIT: bool>(
     let scope = ScopeResolver::new(semantic);
 
     if EMIT {
-        // Materialize file symbols up front only when custom instrumentation or
-        // hook-guard imports need `add_import_specifier` before compilation;
-        // normal compilation checks `ScopeResolver` lazily with zero copies.
-        if active_env_config.enable_emit_instrument_forget.is_some()
-            || active_env_config.enable_emit_hook_guards.is_some()
+        if active_env_config.enable_reset_cache_on_source_file_changes == Some(true)
+            && output_mode != CompilerOutputMode::Lint
         {
-            context.init_from_scope(&scope);
+            let hash = react_compiler_core::codegen::source_file_hash(source_text);
+            context.source_hash =
+                Some(oxc_allocator::StringBuilder::from_str_in(&hash, allocator).into_str());
         }
-        // Pre-register instrumentation imports to get stable local names.
-        // These are needed before compilation so codegen can use the correct names.
-        let (instrument_fn_name, instrument_gating_name) = if let Some(ref instrument_config) =
-            active_env_config.enable_emit_instrument_forget
-        {
-            let fn_spec = context.add_import_specifier(
-                &instrument_config.fn_.source,
-                &instrument_config.fn_.import_specifier_name,
-                None,
-            );
-            let gating_name = instrument_config.gating.as_ref().map(|g| {
-                let spec = context.add_import_specifier(&g.source, &g.import_specifier_name, None);
-                spec.name
-            });
-            (Some(fn_spec.name), gating_name)
-        } else {
-            (None, None)
-        };
-
-        let hook_guard_name =
-            active_env_config.enable_emit_hook_guards.as_ref().map(|hook_guard_config| {
-                let spec = context.add_import_specifier(
-                    &hook_guard_config.source,
-                    &hook_guard_config.import_specifier_name,
+        if output_mode == CompilerOutputMode::Client {
+            // Materialize file symbols up front only when custom instrumentation or
+            // hook-guard imports need `add_import_specifier` before compilation;
+            // normal compilation checks `ScopeResolver` lazily with zero copies.
+            if active_env_config.enable_emit_instrument_forget.is_some()
+                || active_env_config.enable_emit_hook_guards.is_some()
+            {
+                context.init_from_scope(&scope);
+            }
+            // Pre-register instrumentation imports to get stable local names.
+            // These are needed before compilation so codegen can use the correct names.
+            let (instrument_fn_name, instrument_gating_name) = if let Some(ref instrument_config) =
+                active_env_config.enable_emit_instrument_forget
+            {
+                let fn_spec = context.add_import_specifier(
+                    &instrument_config.fn_.source,
+                    &instrument_config.fn_.import_specifier_name,
                     None,
                 );
-                spec.name
-            });
+                let gating_name = instrument_config.gating.as_ref().map(|g| {
+                    let spec =
+                        context.add_import_specifier(&g.source, &g.import_specifier_name, None);
+                    spec.name
+                });
+                (Some(fn_spec.name), gating_name)
+            } else {
+                (None, None)
+            };
 
-        // Store pre-resolved names on context for pipeline access
-        context.instrument_fn_name = instrument_fn_name;
-        context.instrument_gating_name = instrument_gating_name;
-        context.hook_guard_name = hook_guard_name;
+            let hook_guard_name =
+                active_env_config.enable_emit_hook_guards.as_ref().map(|hook_guard_config| {
+                    let spec = context.add_import_specifier(
+                        &hook_guard_config.source,
+                        &hook_guard_config.import_specifier_name,
+                        None,
+                    );
+                    spec.name
+                });
+
+            // Store pre-resolved names on context for pipeline access
+            context.instrument_fn_name = instrument_fn_name;
+            context.instrument_gating_name = instrument_gating_name;
+            context.hook_guard_name = hook_guard_name;
+        }
 
         // Reserve the memo-cache import's local name (`_c`, `_c2`, ...) up front so codegen
         // can emit it directly; the import itself is registered in `ox_transform_program`,

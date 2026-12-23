@@ -5,6 +5,8 @@ mod comments;
 mod compile;
 mod discovery;
 mod functions;
+mod gating;
+mod imports;
 mod jsx;
 mod patterns;
 mod scopes;
@@ -104,6 +106,7 @@ impl Visit for ModuleBindings<'_, '_> {
 
 struct Settings<'a> {
     mode: Option<CompilationMode>,
+    dynamic: Option<options::DynamicGatingConfig>,
     output: OutputMode,
     template: CompiledEnvironmentTemplate<'a>,
 }
@@ -143,6 +146,11 @@ impl<
             if mode != CompilationMode::All
                 && (mode != CompilationMode::Infer || kind == ReactFunctionType::Other)
                 && !root.directives().any(|d| matches!(d, "use memo" | "use forget"))
+                && !self
+                    .settings
+                    .dynamic
+                    .as_ref()
+                    .is_some_and(|cfg| matches!(root.gate(self.base, cfg), Ok(Some(_))))
             {
                 // An unselected function may still contain a component or hook.
                 let ctxt = match root {
@@ -299,6 +307,7 @@ pub fn lower_program(
         source,
         Settings {
             mode: None,
+            dynamic: None,
             output: OutputMode::Client,
             template: CompiledEnvironmentTemplate::for_file(Default::default(), &allocator, false),
         },

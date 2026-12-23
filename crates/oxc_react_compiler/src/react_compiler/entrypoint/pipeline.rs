@@ -76,7 +76,8 @@ fn run_compile_fn<'a, const EMIT: bool>(
     env: &mut Environment<'a>,
 ) -> Result<FunctionCompile<'a>, Diagnostics> {
     let hir = lower(func, scope, env)?;
+    let source_hash = context.source_hash;
     pipeline::run::<EMIT, _>(hir, env, scope, context, |function, env, names, fbt, opts| {
-        codegen_function(ast, function, env, scope, names, fbt, opts)
+        codegen_function(ast, function, env, scope, names, fbt, opts, source_hash)
     })
 }

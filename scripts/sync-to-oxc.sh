@@ -49,7 +49,14 @@ git -C "$SYNC_DIR" checkout --quiet -B "$BRANCH" "$OXC_REMOTE/main"
 git -C "$SYNC_DIR" am --3way --keep-cr "$PATCHES"/*.patch
 
 # The workspace manifests differ, so patches only cover the two crates.
-# Register the core alongside the adapter on the first sync after the split.
+# Register the core and its source-hash dependency, including worktrees
+# that already have the core from an earlier sync.
+if ! grep -q '^hmac-sha256 =' "$SYNC_DIR/Cargo.toml"; then
+  hash_dep="$(grep '^hmac-sha256 =' "$ROOT/Cargo.toml")"
+  awk -v dep="$hash_dep" '{ print } /^\[workspace.dependencies\]$/ { print dep }' \
+    "$SYNC_DIR/Cargo.toml" > "$PATCHES/Cargo.toml"
+  cp "$PATCHES/Cargo.toml" "$SYNC_DIR/Cargo.toml"
+fi
 if [ -f "$SYNC_DIR/crates/react_compiler_core/Cargo.toml" ] &&
   ! grep -q '^react_compiler_core =' "$SYNC_DIR/Cargo.toml"; then
   awk '/^oxc_react_compiler =/ {
@@ -59,8 +66,10 @@ if [ -f "$SYNC_DIR/crates/react_compiler_core/Cargo.toml" ] &&
     print dep
   } { print }' "$SYNC_DIR/Cargo.toml" > "$PATCHES/Cargo.toml"
   cp "$PATCHES/Cargo.toml" "$SYNC_DIR/Cargo.toml"
+fi
+if ! git -C "$SYNC_DIR" diff --quiet -- Cargo.toml; then
   (cd "$SYNC_DIR" && cargo tree -p oxc_react_compiler --depth 0)
-  git -C "$SYNC_DIR" commit --quiet -m "chore: register react_compiler_core in the workspace" -- Cargo.toml Cargo.lock
+  git -C "$SYNC_DIR" commit --quiet -m "chore: register React compiler workspace dependencies" -- Cargo.toml Cargo.lock
 fi
 
 cat <<MSG

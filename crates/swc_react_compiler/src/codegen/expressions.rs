@@ -33,6 +33,7 @@ impl<'a> Backend<'a, '_> {
         let mut inner = Backend {
             bindings: self.bindings,
             function: ctxt,
+            body_scope: ctxt,
             scope: ctxt,
             env: self.env,
             state: self.state.nested(),
@@ -40,7 +41,7 @@ impl<'a> Backend<'a, '_> {
             factories: Vec::new(),
             single_use: FxHashMap::default(),
         };
-        let Output { mut body, params, .. } = inner.function(&func, None)?;
+        let Output { mut body, params, .. } = inner.function(&func, None, None)?;
         self.state.finish_nested(inner.state);
         Ok(if arrow {
             let body = if body.stmts.len() == 1
@@ -401,7 +402,10 @@ impl<'a> Backend<'a, '_> {
                     Box::new(Expr::Member(m))
                 }
             }
-            I::CallExpression { callee, args, .. } => call(self.place(callee)?, self.args(args)?),
+            I::CallExpression { callee, args, .. } => {
+                let expr = call(self.place(callee)?, self.args(args)?);
+                self.checked_call(callee.identifier, expr)
+            }
             I::MethodCall { property, args, .. } => {
                 let callee = self.place(property)?;
                 if !matches!(*callee, Expr::Member(_) | Expr::OptChain(_)) {
@@ -415,7 +419,8 @@ impl<'a> Backend<'a, '_> {
                         property.span,
                     ));
                 }
-                call(callee, self.args(args)?)
+                let expr = call(callee, self.args(args)?);
+                self.checked_call(property.identifier, expr)
             }
             I::NewExpression { callee, args, .. } => Box::new(Expr::New(js::NewExpr {
                 callee: self.place(callee)?,

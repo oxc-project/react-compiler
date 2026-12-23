@@ -28,7 +28,25 @@ impl Root<'_> {
         }
     }
 
+    pub fn gate<'r>(
+        &'r self,
+        base: u32,
+        config: &react_compiler_core::options::DynamicGatingConfig,
+    ) -> Result<
+        Option<react_compiler_core::options::DynamicGatingResult<'r>>,
+        oxc_diagnostics::Diagnostics,
+    > {
+        react_compiler_core::options::dynamic_gate(
+            self.directive_nodes().filter_map(|s| Some((s.value.as_str()?, span(s, base)))),
+            config,
+        )
+    }
+
     pub fn directives(&self) -> impl Iterator<Item = &str> {
+        self.directive_nodes().filter_map(|s| s.value.as_str())
+    }
+
+    fn directive_nodes(&self) -> impl Iterator<Item = &swc::Str> {
         let body = match self {
             Self::Arrow(a) => match &*a.body {
                 swc::ArrowFunctionBody::Expr(_) => None,
@@ -41,7 +59,7 @@ impl Root<'_> {
             if let swc::Stmt::Expr(e) = stmt
                 && let swc::Expr::Lit(swc::Lit::Str(s)) = &*e.expr
             {
-                s.value.as_str()
+                Some(s)
             } else {
                 None
             }

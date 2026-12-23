@@ -71,6 +71,7 @@ const SINGLE_CHILD_FBT_TAGS: &[&str] = &["fbt:param", "fbs:param"];
 /// Top-level entry point: produces an oxc-shaped
 /// [`crate::react_compiler::entrypoint::compile_result::CodegenFunction`] from a
 /// reactive function, building oxc AST directly via [`oxc_ast::builder::AstBuilder`].
+#[allow(clippy::too_many_arguments)]
 pub fn codegen_function<'a>(
     ast: &oxc_ast::builder::AstBuilder<'a>,
     func: &ReactiveFunction<'a>,
@@ -79,6 +80,7 @@ pub fn codegen_function<'a>(
     unique_identifiers: IdentHashSet<'a>,
     fbt_operands: FxHashSet<IdentifierId>,
     opts: &PluginOptions,
+    source_hash: Option<&str>,
 ) -> Result<crate::react_compiler::entrypoint::compile_result::CodegenFunction<'a>, OxcDiagnostic> {
     use crate::react_compiler::entrypoint::compile_result::CodegenFunction as OxcCodegenFunction;
     use oxc_span::SPAN;
@@ -103,6 +105,9 @@ pub fn codegen_function<'a>(
         closure_outline_plan,
     );
 
+    if source_hash.is_some() {
+        cx.state.alloc_cache_index();
+    }
     let mut compiled = ox_codegen_reactive_function(&mut cx, func)?;
 
     // enableEmitHookGuards: wrap the compiled body in push/pop dispatcher guards.
@@ -160,8 +165,61 @@ pub fn codegen_function<'a>(
         let body_stmts =
             std::mem::replace(&mut compiled.body.statements, oxc_allocator::ArenaVec::new_in(ast));
         let mut new_body = oxc_allocator::ArenaVec::from_value_in(preface, ast);
+        if let Some(hash) = source_hash {
+            new_body.push(react_compiler_core::codegen::refresh(
+                &mut cx,
+                cache_name,
+                cache_count,
+                hash,
+            ));
+        }
         new_body.extend(body_stmts);
         compiled.body.statements = new_body;
+    }
+
+    // React 0572957be4, compiler/crates/react_compiler_reactive_scopes/src/codegen_reactive_function.rs.
+    // Consume the counter once so outlined functions aren't instrumented.
+    if let (Some(counter), Some(name)) = (cx.env.instrument_fn_name.take(), func.id)
+        && cx.env.output_mode == OutputMode::Client
+    {
+        let global = cx
+            .env
+            .config
+            .enable_emit_instrument_forget
+            .as_ref()
+            .and_then(|i| i.global_gating.as_deref())
+            .map(|n| oxc::Expression::new_identifier(SPAN, ox_str(ast, n), ast));
+        let flag = cx.env.instrument_gating_name.map(|n| cx.identifier(n));
+        let test = match (global, flag) {
+            (Some(g), Some(f)) => {
+                oxc::Expression::new_logical_expression(SPAN, g, oxc::LogicalOperator::And, f, ast)
+            }
+            (Some(g), None) | (None, Some(g)) => g,
+            _ => {
+                return Err(OxcDiagnostic::error(
+                    "InstrumentationConfig requires at least one of gating or globalGating",
+                ));
+            }
+        };
+        let call = oxc::Expression::new_call_expression(
+            SPAN,
+            cx.identifier(counter),
+            None,
+            [
+                oxc::Argument::from(cx.string_literal(&name)),
+                oxc::Argument::from(cx.string_literal("")),
+            ],
+            false,
+            ast,
+        );
+        let stmt = oxc::Statement::new_if_statement(
+            SPAN,
+            test,
+            oxc::Statement::new_expression_statement(SPAN, call, ast),
+            None,
+            ast,
+        );
+        compiled.body.statements.insert(0, stmt);
     }
 
     let id = func.id.map(|name| {
@@ -223,6 +281,7 @@ fn ox_codegen_outlined<'a>(
             identifiers,
             fbt_operands.clone(),
             opts,
+            None,
         )?;
         outlined.push(OxcOutlinedFunction { func, fn_type: entry.fn_type });
     }
@@ -691,6 +750,64 @@ impl<'a> Emitter<'a> for OxcContext<'a, '_> {
     }
     fn identifier(&self, name: Ident<'a>) -> Self::Expr {
         oxc::Expression::new_identifier(SPAN, name, &self.ast)
+    }
+    fn string_literal(&self, text: &str) -> Self::Expr {
+        oxc::Expression::new_string_literal(SPAN, ox_str(&self.ast, text), None, &self.ast)
+    }
+    fn clear_cache(
+        &self,
+        cache: Ident<'a>,
+        index: Ident<'a>,
+        slots: u32,
+        sentinel: Self::Expr,
+    ) -> Self::Stmt {
+        let ast = &self.ast;
+        let oxc::Statement::VariableDeclaration(decl) = ox_make_var_decl(
+            self,
+            oxc::VariableDeclarationKind::Let,
+            oxc::BindingPattern::new_binding_identifier(SPAN, index, ast),
+            Some(ox_number(ast, 0., SPAN)),
+            None,
+        ) else {
+            unreachable!()
+        };
+        let init = oxc::ForStatementInit::VariableDeclaration(decl);
+        let test = oxc::Expression::new_binary_expression(
+            SPAN,
+            self.identifier(index),
+            oxc::BinaryOperator::LessThan,
+            ox_number(ast, slots as f64, SPAN),
+            ast,
+        );
+        let update = oxc::Expression::new_assignment_expression(
+            SPAN,
+            oxc::AssignmentOperator::Addition,
+            oxc::AssignmentTarget::AssignmentTargetIdentifier(oxc::IdentifierReference::boxed(
+                SPAN, index, ast,
+            )),
+            ox_number(ast, 1., SPAN),
+            ast,
+        );
+        let member = oxc::MemberExpression::new_computed_member_expression(
+            SPAN,
+            self.identifier(cache),
+            self.identifier(index),
+            false,
+            ast,
+        );
+        let store = oxc::Expression::new_assignment_expression(
+            SPAN,
+            oxc::AssignmentOperator::Assign,
+            oxc::SimpleAssignmentTarget::from(member).into(),
+            sentinel,
+            ast,
+        );
+        let body = oxc::Statement::new_block_statement(
+            SPAN,
+            [oxc::Statement::new_expression_statement(SPAN, store, ast)],
+            ast,
+        );
+        oxc::Statement::new_for_statement(SPAN, Some(init), Some(test), Some(update), body, ast)
     }
     fn symbol_for(&self, symbol: &'static str) -> Self::Expr {
         ox_symbol_for(&self.ast, symbol)
@@ -3380,15 +3497,7 @@ fn ox_convert_member_expression_to_jsx<'a>(
     Ok((object, property))
 }
 
-/// `GuardKind` runtime constants, synced with `react-compiler-runtime`'s enum
-/// (TS `Utils/RuntimeDiagnosticConstants.ts`).
-#[derive(Clone, Copy)]
-enum GuardKind {
-    PushHookGuard = 0,
-    PopHookGuard = 1,
-    AllowHook = 2,
-    DisallowHook = 3,
-}
+use react_compiler_core::codegen::GuardKind;
 
 /// `$dispatcherGuard(<kind>);` — `guard_name` must already be arena-allocated.
 fn ox_dispatcher_guard_stmt<'a>(

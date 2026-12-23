@@ -256,3 +256,30 @@ pub fn erase_generics(
     }
     body.visit_mut_with(&mut Erase(types, unresolved));
 }
+
+// A gate gives the optimized branch its own scope, and a guard creates a
+// block inside it. Preserved enum syntax and its reads must move together.
+pub fn rebind_enums(stmts: &mut [js::Stmt], target: swc_common::SyntaxContext) {
+    use swc_ecma_visit::{VisitMut, VisitMutWith};
+    struct Move(rustc_hash::FxHashSet<js::Id>, swc_common::SyntaxContext);
+    impl VisitMut for Move {
+        fn visit_mut_ident(&mut self, id: &mut js::Ident) {
+            if self.0.contains(&id.to_id()) {
+                id.ctxt = self.1;
+            }
+        }
+    }
+    let ids: rustc_hash::FxHashSet<_> = stmts
+        .iter()
+        .filter_map(|s| match s {
+            js::Stmt::Decl(js::Decl::TsEnum(e)) if e.id.ctxt != target => Some(e.id.to_id()),
+            _ => None,
+        })
+        .collect();
+    if !ids.is_empty() {
+        let mut mover = Move(ids, target);
+        for stmt in stmts {
+            stmt.visit_mut_with(&mut mover);
+        }
+    }
+}

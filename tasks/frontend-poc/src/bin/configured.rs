@@ -1,4 +1,6 @@
 //! Compare configured native compilation, including suppression comments.
+#[path = "../../../../crates/oxc_react_compiler/tests/common/mod.rs"]
+mod common;
 use frontend_poc::{bindings::check_bindings, corpus::module_files, output::same_default_arrow};
 use oxc_allocator::Allocator;
 use oxc_codegen::Codegen;
@@ -80,7 +82,32 @@ fn compare(map: &SourceMap, path: &Path, options: PluginOptions) -> Option<Stats
         Syntax::Es(EsSyntax { jsx: true, ..Default::default() })
     };
     let source = fs::read_to_string(path).unwrap();
-    let file = map.new_source_file(FileName::Real(path.into()).into(), source.clone());
+    let filename = if options.environment.enable_emit_instrument_forget.is_some() {
+        FileName::Anon
+    } else {
+        FileName::Real(path.into())
+    };
+    let (actual, output) = swc(map, filename, &source, syntax, options.clone())?;
+    let (expected, text) = oxc(&source, ty, options);
+    let code = normalize(&output, ty);
+    assert_eq!(actual, expected, "{name}");
+    if code != text && !same_default_arrow(&code, &text, ty) {
+        let fixed = frontend_poc::output::fixed_reference(&text, syntax);
+        assert_eq!(code, normalize(&fixed, ty), "{name}");
+    }
+    Some(actual)
+}
+
+fn swc(
+    map: &SourceMap,
+    filename: FileName,
+    source: &str,
+    syntax: Syntax,
+    options: PluginOptions,
+) -> Option<(Stats, String)> {
+    let ts = matches!(syntax, Syntax::Typescript(_));
+    let name = filename.to_string();
+    let file = map.new_source_file(filename.into(), source.to_owned());
     let comments = SingleThreadedComments::default();
     let mut errors = Vec::new();
     let module =
@@ -89,7 +116,6 @@ fn compare(map: &SourceMap, path: &Path, options: PluginOptions) -> Option<Stats
     if !errors.is_empty() {
         return None;
     }
-    let (expected, text) = oxc(&source, ty, options.clone());
     let unresolved = Mark::new();
     let top = Mark::new();
     let mut program = Program::Module(module).apply(resolver(unresolved, top, ts));
@@ -109,13 +135,43 @@ fn compare(map: &SourceMap, path: &Path, options: PluginOptions) -> Option<Stats
         Some(&comments),
         &program.apply(fixer(Some(&comments))),
     );
-    let code = normalize(&output, ty);
-    assert_eq!(actual, expected, "{name}");
-    if code != text && !same_default_arrow(&code, &text, ty) {
-        let fixed = frontend_poc::output::fixed_reference(&text, syntax);
-        assert_eq!(code, normalize(&fixed, ty), "{name}");
+    Some((actual, output))
+}
+
+fn runtime_cases(map: &SourceMap) {
+    let source = include_str!("../../codegen/features.js");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("codegen/features.js");
+    use swc_react_compiler::options::CompilerOutputMode;
+    for mode in [CompilerOutputMode::Client, CompilerOutputMode::Lint, CompilerOutputMode::Ssr] {
+        let (_, mut options) = common::parse_pragma(source);
+        options.output_mode = Some(mode);
+        compare(map, &path, options).unwrap();
     }
-    Some(actual)
+    let emit = |text: &str| {
+        let (_, options) = common::parse_pragma(text);
+        let (stats, code) = swc(
+            map,
+            FileName::Custom("features.js".into()),
+            text,
+            Syntax::Es(Default::default()),
+            options,
+        )
+        .unwrap();
+        assert_eq!(stats.roots, 2, "{stats:?} {code}");
+        code
+    };
+    let status = std::process::Command::new("node")
+        .args([
+            "--input-type=module",
+            "--eval",
+            include_str!("../../codegen/features.mjs"),
+            source,
+            &emit(source),
+            &emit(&format!("{source}// 🎨 refresh")),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
 }
 
 fn main() {
@@ -123,19 +179,31 @@ fn main() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/oxc_react_compiler/fixtures");
     let map = SourceMap::default();
     GLOBALS.set(&Globals::new(), || {
+        feature_cases(&map, &dir);
+        runtime_cases(&map);
         options_cases(&map);
         comments_and_maps();
     });
-    for (ts, mode) in [
-        (true, CompilationMode::All),
-        (true, CompilationMode::Infer),
-        (false, CompilationMode::Infer),
+    for (ts, mode, features) in [
+        (true, CompilationMode::All, false),
+        (true, CompilationMode::Infer, false),
+        (false, CompilationMode::Infer, false),
+        (true, CompilationMode::Infer, true),
+        (false, CompilationMode::Infer, true),
     ] {
+        // Exercise gates and guarded scopes on the full corpus, including
+        // outlined helpers, hoisted locals and preserved TypeScript syntax.
+        let mut options = if features {
+            common::parse_pragma(include_str!("../../codegen/features.js")).1
+        } else {
+            PluginOptions::default()
+        };
+        options.compilation_mode = mode;
         let mut count = 0;
         let mut roots = 0;
         let mut slots = 0;
         for path in module_files(&dir, ts) {
-            let options = PluginOptions { compilation_mode: mode, ..Default::default() };
+            let options = options.clone();
             if let Some(stats) = GLOBALS.set(&Globals::new(), || compare(&map, &path, options)) {
                 roots += stats.roots;
                 slots += stats.slots;
@@ -145,7 +213,7 @@ fn main() {
         assert!(count >= if ts { 312 } else { 1852 });
         assert!(roots > 0 && slots > 0);
         println!(
-            "{mode:?}, TypeScript={ts}: {count} modules, {roots} compiled roots, {slots} slots"
+            "{mode:?}, TypeScript={ts}, runtime features={features}: {count} modules, {roots} compiled roots, {slots} slots"
         );
     }
 }
@@ -268,4 +336,27 @@ fn comments_and_maps() {
             "{marker} in {code}"
         );
     }
+}
+
+fn feature_cases(map: &SourceMap, dir: &Path) {
+    let mut cases = module_files(&dir.join("gating"), false);
+    cases.extend(module_files(&dir.join("gating"), true));
+    cases.push(dir.join("flag-enable-emit-hook-guards.ts"));
+    cases.extend(
+        [
+            "codegen-instrument-forget-test.js",
+            "conflict-codegen-instrument-forget.js",
+            "fast-refresh-reloading.js",
+            "fast-refresh-refresh-on-const-changes-dev.js",
+            "fast-refresh-dont-refresh-const-changes-prod.js",
+        ]
+        .map(|n| dir.join(n)),
+    );
+    for path in &cases {
+        let source = fs::read_to_string(path).unwrap();
+        let (_, options) = common::parse_pragma(&source);
+        compare(map, path, options).unwrap();
+    }
+    assert!(cases.len() >= 34);
+    println!("{} gating, guard, instrumentation and refresh fixtures matched", cases.len());
 }

@@ -2,6 +2,7 @@
 //! across branches. The resulting tree owns all of its nodes.
 mod expressions;
 mod jsx;
+mod runtime;
 use react_compiler_core::react_compiler_reactive_scopes::outline_captured_closures::{
     ClosureOutlinePlan, plan_captured_closure_outlining,
 };
@@ -91,6 +92,7 @@ fn declaration(kind: VarDeclKind, name: Pat, init: Option<Box<Expr>>) -> Box<js:
 /// SSA versions of a binding share a declaration ID. Keeping the context
 /// here also connects reads in nested functions to their outer declaration.
 pub(super) struct Bindings<'e> {
+    pub(super) features: &'e super::imports::Runtime,
     pub(super) base: swc_common::BytePos,
     pub(super) types: &'e std::cell::RefCell<super::typescript::Preserved>,
     pub(super) source: &'e str,
@@ -121,7 +123,6 @@ impl Bindings<'_> {
         &self,
         hir: &HirFunction<'a>,
         env: &mut Environment<'a>,
-        runtime: &str,
         declarations: &mut Vec<js::FnDecl>,
     ) -> Result<()> {
         use react_compiler_core::react_compiler_reactive_scopes::rename_variables;
@@ -130,7 +131,7 @@ impl Bindings<'_> {
         let identifiers = rename_variables(&mut func, env);
         let name = func.id.ok_or_else(|| OxcDiagnostic::error("Missing outlined function name"))?;
         let ctxt = self.fresh();
-        let inner = generate(&func, env, identifiers, runtime, self, ctxt, None)?;
+        let inner = generate(&func, env, identifiers, None, self, ctxt, None)?;
         if inner.slots != 0 {
             return Err(unsupported("outlined memo cache"));
         }
@@ -183,6 +184,7 @@ struct Backend<'a, 'e> {
     state: State<'a, Temp>,
     bindings: &'e Bindings<'e>,
     function: SyntaxContext,
+    body_scope: SyntaxContext,
     scope: SyntaxContext,
     single_use: FxHashMap<DeclarationId, bool>,
 }
@@ -216,7 +218,7 @@ pub(super) fn generate<'a>(
     func: &ReactiveFunction<'a>,
     env: &mut Environment<'a>,
     names: IdentHashSet<'a>,
-    runtime: &str,
+    runtime: Option<&str>,
     bindings: &Bindings<'_>,
     function: SyntaxContext,
     private: Option<SyntaxContext>,
@@ -233,13 +235,14 @@ pub(super) fn generate<'a>(
         factories: Vec::new(),
         bindings,
         function,
+        body_scope: function,
         scope: function,
         single_use: FxHashMap::default(),
     };
     if let (Some(p), Some(ctxt)) = (&func.self_binding, private) {
         cx.set_context(p, ctxt);
     }
-    cx.function(func, Some(runtime))
+    cx.function(func, runtime, bindings.features.guard.as_deref())
 }
 
 impl<'a> Backend<'a, '_> {
@@ -414,7 +417,12 @@ impl<'a> Backend<'a, '_> {
         Ok(id.into())
     }
 
-    fn function(&mut self, func: &ReactiveFunction<'a>, runtime: Option<&str>) -> Result<Output> {
+    fn function(
+        &mut self,
+        func: &ReactiveFunction<'a>,
+        runtime: Option<&str>,
+        guard: Option<&str>,
+    ) -> Result<Output> {
         Uses(self.env).visit_block(&func.body, &mut self.single_use);
         self.state.register_parameters(self.env, func);
         let mut params = Vec::with_capacity(func.params.len());
@@ -424,8 +432,21 @@ impl<'a> Backend<'a, '_> {
                 ParamPattern::Spread(s) => rest(self.binding(&s.place)?),
             });
         }
+        let features = self.bindings.features;
+        let refresh = runtime.and(features.hash.as_deref());
+        if refresh.is_some() {
+            self.state.alloc_cache_index();
+        }
+        if guard.is_some() {
+            self.scope = self.bindings.fresh();
+            self.body_scope = self.scope;
+        }
         self.hoist_functions(&func.body);
+        let has_enums = !self.bindings.types.borrow().enums.is_empty();
         let mut body = codegen::block(self, &func.body)?.0.stmts;
+        if has_enums {
+            super::typescript::rebind_enums(&mut body, self.body_scope);
+        }
         if matches!(body.last(), Some(Stmt::Return(js::ReturnStmt { arg: None, .. }))) {
             body.pop();
         }
@@ -436,6 +457,11 @@ impl<'a> Backend<'a, '_> {
                 directive.value.as_str().ok_or_else(|| unsupported("non-UTF-8 directive"))?;
             prefix.push(statement(string(text)));
         }
+        if let (Some(_), Some(name), Some(config)) =
+            (runtime, func.id, features.instrument.as_ref())
+        {
+            prefix.push(self.instrument(&name, config));
+        }
         if slots > 0 {
             let runtime = runtime.ok_or_else(|| unsupported("nested memo cache"))?;
             let cache = self.state.cache_name();
@@ -444,6 +470,9 @@ impl<'a> Backend<'a, '_> {
                 (cache, self.function),
                 call(reference(runtime, self.bindings.top), vec![number(f64::from(slots)).into()]),
             ));
+            if let Some(hash) = refresh {
+                prefix.push(codegen::refresh(self, cache, slots, hash));
+            }
         }
         if !self.state.hoisted.is_empty() {
             let decls = self
@@ -452,16 +481,28 @@ impl<'a> Backend<'a, '_> {
                 .iter()
                 .map(|name| js::VarDeclarator {
                     span: SP,
-                    name: id(name, self.function).into(),
+                    name: id(name, self.body_scope).into(),
                     init: None,
                     definite: false,
                 })
                 .collect();
-            prefix.push(Stmt::Decl(js::Decl::Var(Box::new(js::VarDecl {
-                kind: VarDeclKind::Let,
-                decls,
-                ..Default::default()
-            }))));
+            body.insert(
+                0,
+                Stmt::Decl(js::Decl::Var(Box::new(js::VarDecl {
+                    kind: VarDeclKind::Let,
+                    decls,
+                    ..Default::default()
+                }))),
+            );
+        }
+        if let Some(name) = guard {
+            body = vec![self.guard(
+                name,
+                self.scope,
+                body,
+                codegen::GuardKind::PushHookGuard,
+                codegen::GuardKind::PopHookGuard,
+            )];
         }
         body.splice(..0, prefix);
         Ok(Output {
@@ -518,7 +559,7 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
         let slot = &self.bindings.locals[decl.index()];
         if slot.get() == SyntaxContext::empty() {
             slot.set(if self.state.hoisted_names.contains_key(&decl) {
-                self.function
+                self.body_scope
             } else {
                 self.scope
             });
@@ -534,6 +575,44 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
         reference(&name, ctxt)
     }
 
+    fn string_literal(&self, text: &str) -> Self::Expr {
+        string(text)
+    }
+    fn clear_cache(
+        &self,
+        cache: Ident<'a>,
+        index: Ident<'a>,
+        slots: u32,
+        sentinel: Self::Expr,
+    ) -> Stmt {
+        let ctxt = self.bindings.fresh();
+        let i = || id(&index, ctxt);
+        let target = member(
+            reference(&cache, self.function),
+            js::MemberProp::Computed(computed(Box::new(Expr::Ident(i())))),
+        );
+        let clear = statement(assignment(target.into(), sentinel));
+        Stmt::For(js::ForStmt {
+            span: SP,
+            init: Some(js::VarDeclOrExpr::VarDecl(declaration(
+                VarDeclKind::Let,
+                i().into(),
+                Some(number(0.)),
+            ))),
+            test: Some(binary(Box::new(Expr::Ident(i())), BinaryOp::Lt, number(slots as f64))),
+            update: Some(Box::new(Expr::Assign(js::AssignExpr {
+                span: SP,
+                op: js::AssignOp::AddAssign,
+                left: i().into(),
+                right: number(1.),
+            }))),
+            body: Box::new(Stmt::Block(js::BlockStmt {
+                span: SP,
+                ctxt: self.bindings.fresh(),
+                stmts: vec![clear],
+            })),
+        })
+    }
     fn symbol_for(&self, symbol: &'static str) -> Box<Expr> {
         let callee = Expr::Member(member(
             reference("Symbol", self.bindings.unresolved),

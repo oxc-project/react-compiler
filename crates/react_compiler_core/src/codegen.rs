@@ -102,7 +102,7 @@ impl<'a, T: Clone> State<'a, T> {
     pub fn has_declared(&self, env: &Environment<'a>, id: IdentifierId) -> bool {
         self.declarations.contains(&env.identifiers[id].declaration_id)
     }
-    fn alloc_cache_index(&mut self) -> u32 {
+    pub fn alloc_cache_index(&mut self) -> u32 {
         let idx = self.next_cache_index;
         self.next_cache_index += 1;
         idx
@@ -264,6 +264,14 @@ pub trait Emitter<'a>: Sized {
         block(self, body)
     }
     fn identifier(&self, name: Self::Binding) -> Self::Expr;
+    fn string_literal(&self, text: &str) -> Self::Expr;
+    fn clear_cache(
+        &self,
+        cache: Ident<'a>,
+        index: Ident<'a>,
+        slots: u32,
+        sentinel: Self::Expr,
+    ) -> Self::Stmt;
     fn symbol_for(&self, symbol: &'static str) -> Self::Expr;
     fn compare(&self, left: Self::Expr, equal: bool, right: Self::Expr) -> Self::Expr;
     fn or(&self, left: Self::Expr, right: Self::Expr) -> Self::Expr;
@@ -593,4 +601,48 @@ pub fn nested_function<'a>(
     prune_unused_lvalues(&mut func, env);
     prune_hoisted_contexts(&mut func, env)?;
     Ok(func)
+}
+
+/// `GuardKind` runtime constants, synced with `react-compiler-runtime`'s enum
+/// (TS `Utils/RuntimeDiagnosticConstants.ts`).
+#[derive(Clone, Copy)]
+pub enum GuardKind {
+    PushHookGuard = 0,
+    PopHookGuard = 1,
+    AllowHook = 2,
+    DisallowHook = 3,
+}
+
+// React 0572957be4, compiler/crates/react_compiler_reactive_scopes/src/codegen_reactive_function.rs.
+// Match Node createHmac("sha256", source).digest("hex"). The key is
+// the full UTF-8 source and the message is empty. Compute once per file.
+pub fn source_file_hash(source: &str) -> String {
+    use std::fmt::Write;
+    let mut hash = String::with_capacity(64);
+    for byte in hmac_sha256::HMAC::mac(b"", source.as_bytes()) {
+        write!(hash, "{byte:02x}").unwrap();
+    }
+    hash
+}
+
+/// Invalidate every slot, including early-return sentinels, before
+/// installing the new version. The caller reserved slot zero before lowering.
+pub fn refresh<'a, E: Emitter<'a>>(
+    cx: &mut E,
+    cache: Ident<'a>,
+    slots: u32,
+    hash: &str,
+) -> E::Stmt {
+    let state = cx.state_mut();
+    let mut index = Ident::from("$i");
+    let mut n = 0;
+    while !state.unique_identifiers.insert(index) {
+        index = format_ident!(state.allocator, "$i{n}");
+        n += 1;
+    }
+    let test = cx.compare(cx.cache_read(cache, 0), false, cx.string_literal(hash));
+    let mut body = cx.statements();
+    body.emit(cx.clear_cache(cache, index, slots, cx.symbol_for(MEMO_CACHE_SENTINEL)));
+    body.emit(cx.cache_write(cache, 0, cx.string_literal(hash)));
+    cx.branch(test, body, None)
 }

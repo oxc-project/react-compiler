@@ -5,6 +5,10 @@
 //! `FromStr` impls map the upstream string spellings (used by the snapshot test
 //! pragma parser) onto those enums.
 
+use crate::diagnostics;
+use oxc_diagnostics::Diagnostics;
+use oxc_span::Span;
+use oxc_syntax::{identifier::is_identifier_name, keyword::is_reserved_keyword};
 use std::str::FromStr;
 
 use crate::react_compiler_hir::environment_config::EnvironmentConfig;
@@ -239,4 +243,70 @@ pub fn find_directive_disabling_memoization<'a>(
     } else {
         directives.find(|d| OPT_OUT_DIRECTIVES.contains(d))
     }
+}
+
+/// Result of a dynamic gating directive parse.
+pub struct DynamicGatingResult<'a> {
+    pub directive: &'a str,
+    pub gating: GatingConfig,
+}
+
+/// Check for dynamic gating directives like `use memo if(identifier)`.
+/// Returns the directive and gating config if found, or an error if malformed.
+pub fn dynamic_gate<'a>(
+    directives: impl IntoIterator<Item = (&'a str, Span)>,
+    config: &DynamicGatingConfig,
+) -> Result<Option<DynamicGatingResult<'a>>, Diagnostics> {
+    let mut errors = Diagnostics::new();
+    let mut matches = Vec::new();
+
+    for (value, span) in directives {
+        if let Some(ident) = parse_dynamic_gating_directive(value) {
+            if is_valid_identifier(ident) {
+                matches.push((value, ident, span));
+            } else {
+                errors.push(diagnostics::invalid_gating_directive(value, span));
+            }
+        }
+    }
+
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    if matches.len() > 1 {
+        let names: Vec<&str> = matches.iter().map(|(directive, _, _)| *directive).collect();
+        let spans = matches.iter().map(|(_, _, span)| *span);
+        return Err(Diagnostics::from(diagnostics::multiple_gating_directives(&names, spans)));
+    }
+
+    if matches.len() == 1 {
+        Ok(Some(DynamicGatingResult {
+            directive: matches[0].0,
+            gating: GatingConfig {
+                source: config.source.clone(),
+                import_specifier_name: matches[0].1.to_owned(),
+            },
+        }))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Parse a `use memo if(<condition>)` directive, returning the condition.
+/// Exact equivalent of the TS DYNAMIC_GATING_DIRECTIVE regex
+/// `^use memo if\(([^\)]*)\)$`: the condition may not contain `)` and the
+/// directive must end at the closing paren.
+fn parse_dynamic_gating_directive(value: &str) -> Option<&str> {
+    let condition = value.strip_circumfix("use memo if(", ')')?;
+    if condition.contains(')') {
+        return None;
+    }
+    Some(condition)
+}
+
+/// Check if a string is a valid JavaScript identifier that is not a reserved
+/// word (matching Babel's `isValidIdentifier`).
+fn is_valid_identifier(s: &str) -> bool {
+    is_identifier_name(s) && !is_reserved_keyword(s)
 }

@@ -342,6 +342,7 @@ dependencies = [
 name = "frontend-poc"
 version = "0.0.0"
 dependencies = [
+ "convert_case",
  "oxc_allocator",
  "oxc_ast",
  "oxc_codegen",
@@ -511,6 +512,12 @@ name = "hmac-sha1-compact"
 version = "1.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "761f7b552454df3a39facd848c99d59e54dc22f239195004081b2829a4e40674"
+
+[[package]]
+name = "hmac-sha256"
+version = "1.1.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad320b3b96fb2a455a0726d16efe0a5afdbd34b71dea5bc53b05ea057714d4e"
 
 [[package]]
 name = "hstr"
@@ -1621,6 +1628,7 @@ name = "react_compiler_core"
 version = "0.163.0"
 dependencies = [
  "cow-utils",
+ "hmac-sha256",
  "indexmap",
  "lazy-regex",
  "oxc_allocator",
@@ -2024,6 +2032,7 @@ dependencies = [
 name = "swc_react_compiler"
 version = "0.163.0"
 dependencies = [
+ "cow-utils",
  "oxc_allocator",
  "oxc_diagnostics",
  "oxc_span",

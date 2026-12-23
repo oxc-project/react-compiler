@@ -130,6 +130,9 @@ fn set_environment_directive(env: &mut EnvironmentConfig, camel_key: &str, value
             }
         }
         // Configs with fixed test defaults (upstream `testComplexConfigDefaults`).
+        "enable_reset_cache_on_source_file_changes" => {
+            env.enable_reset_cache_on_source_file_changes = Some(value != Some("false"));
+        }
         "enable_emit_instrument_forget" => {
             env.enable_emit_instrument_forget = Some(InstrumentationConfig {
                 fn_: external_fn("react-compiler-runtime", "useRenderCounter"),

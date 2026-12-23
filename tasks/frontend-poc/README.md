@@ -64,6 +64,17 @@ looks up original positions in an SWC source map for a generated call, JSX
 tag and untouched return. The [type fixture](codegen/types.ts) covers
 signatures and assertions. The checks do not type-check generated code.
 
+The configured runner applies the original pragmas from 34 gating, guard,
+instrumentation and refresh fixtures. It then enables all five options in
+inference mode on the 1,852 JS/JSX and 312 TS/TSX modules and checks the
+output and SWC bindings again. It also compares the combined
+[feature fixture](codegen/features.js) in client, SSR and lint modes.
+The OXC entry point has no filename argument, so comparisons use an anonymous
+SWC file. A [Node test](codegen/features.mjs) runs the generated SWC modules
+with a named file. It checks dynamic gate precedence, the hoisted binding,
+guard cleanup on exceptions, render counter arguments, and cache invalidation
+after a source edit against Node's HMAC-SHA256 result.
+
 ## Native OXC, native SWC and the text round trip
 
 ```sh
@@ -168,19 +179,21 @@ modules. Savings are paired medians relative to each text round trip.
 
 | Mode  | Measurement   |     OXC |     SWC |  Bridge | Deferred | Saved vs Bridge | Saved vs Deferred |
 | ----- | ------------- | ------: | ------: | ------: | -------: | --------------: | ----------------: |
-| Infer | End to end    |  95.021 | 105.323 | 126.481 |  125.016 |          16.60% |            15.73% |
-| Infer | From host AST |  83.992 |  89.824 | 111.749 |  111.853 |          19.56% |            19.68% |
-| All   | End to end    | 160.872 | 175.701 | 196.721 |  195.409 |          10.71% |            10.04% |
-| All   | From host AST | 147.719 | 157.773 | 180.285 |  180.619 |          12.51% |            12.64% |
+| Infer | End to end    |  95.175 | 105.428 | 126.301 |  124.969 |          16.53% |            15.55% |
+| Infer | From host AST |  84.152 |  89.950 | 111.791 |  111.965 |          19.52% |            19.60% |
+| All   | End to end    | 160.806 | 175.617 | 196.275 |  194.989 |          10.60% |             9.98% |
+| All   | From host AST | 147.666 | 157.616 | 180.191 |  180.450 |          12.57% |            12.66% |
 
 In inference mode the middle 50% of paired savings against Bridge was
-16.42–16.96% end to end and 19.36–19.90% from the host AST. Native SWC
-saved 11.60% end to end for rewritten modules and 32.11% for unchanged
+16.28–16.83% end to end and 19.27–19.78% from the host AST. Native SWC
+saved 11.39% end to end for rewritten modules and 32.28% for unchanged
 modules, where the text round trip accounts for more of the work.
 
-For all-functions mode, the previous run measured 163.911 ms for OXC
-and 177.759 ms for SWC end to end. The runs used the same inputs but
-were recorded separately. Small changes between runs can reflect machine load.
+Before the gating and development options were implemented, the run at
+`3c8444c` measured 95.021 ms for OXC and 105.323 ms for SWC in inference
+mode, and 160.872 ms and 175.701 ms respectively in all-functions mode.
+These runs measure default performance with the new options off. Small
+differences between separate runs can reflect machine load.
 
 ### Full JS/JSX corpus at `974a837` on arm64 macOS
 

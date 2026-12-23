@@ -35,7 +35,7 @@ pub struct CompileReport {
 }
 
 #[derive(Default)]
-pub(super) struct Names(FxHashSet<swc_atoms::Atom>);
+pub(super) struct Names(pub(super) FxHashSet<swc_atoms::Atom>);
 impl Visit for Names {
     fn visit_ident(&mut self, i: &js::Ident) {
         self.0.insert(i.sym.clone());
@@ -105,50 +105,6 @@ fn imports_cache(import: &js::ImportDecl) -> bool {
     })
 }
 
-fn add_runtime(
-    module: &mut js::Module,
-    prefix: usize,
-    runtime: &str,
-    local: &str,
-    top: SyntaxContext,
-) {
-    let spec = js::ImportSpecifier::Named(js::ImportNamedSpecifier {
-        span: SP,
-        local: js::Ident::new(local.into(), SP, top),
-        imported: Some(js::ModuleExportName::Ident(js::Ident::new_no_ctxt("c".into(), SP))),
-        is_type_only: false,
-    });
-    for item in &mut module.body {
-        if let js::ModuleItem::ModuleDecl(js::ModuleDecl::Import(import)) = item
-            && !import.type_only
-            && import.src.value == runtime
-            && import.with.is_none()
-            && !import.specifiers.iter().any(|s| matches!(s, js::ImportSpecifier::Namespace(_)))
-        {
-            import.specifiers.push(spec);
-            return;
-        }
-    }
-    // SWC resolves a namespace export immediately following an import
-    // as a top-level binding, even with no local value declaration.
-    if let Some(js::ModuleItem::ModuleDecl(js::ModuleDecl::TsNamespaceExport(export))) =
-        module.body.get_mut(prefix)
-    {
-        export.id.ctxt = top;
-    }
-    module.body.insert(
-        prefix,
-        js::ModuleItem::ModuleDecl(js::ModuleDecl::Import(js::ImportDecl {
-            span: SP,
-            specifiers: vec![spec],
-            src: Box::new(runtime.into()),
-            type_only: false,
-            with: None,
-            phase: Default::default(),
-        })),
-    );
-}
-
 /// Compile caller-selected component roots with default React 19 settings.
 /// Pass a freshly parsed and resolved module. The predicate receives the same
 /// byte offsets as `lower_program`. It is the caller's responsibility to select
@@ -172,6 +128,7 @@ pub fn compile_components(
         top_level_mark,
         PluginOptions::default(),
         None,
+        None,
         Some(select),
     )
 }
@@ -193,6 +150,7 @@ pub fn compile_all(
         unresolved_mark,
         top_level_mark,
         PluginOptions { compilation_mode: CompilationMode::All, ..Default::default() },
+        None,
         None,
         None::<fn(u32) -> bool>,
     )
@@ -217,6 +175,7 @@ pub fn compile(
         top_level_mark,
         options,
         comments,
+        Some(&file.name),
         None::<fn(u32) -> bool>,
     )
 }
@@ -230,21 +189,12 @@ fn compile_selected(
     top_level_mark: Mark,
     mut options: PluginOptions,
     comments: Option<&SingleThreadedComments>,
+    file: Option<&swc_common::FileName>,
     mut select: Option<impl FnMut(u32) -> bool>,
 ) -> Result<CompileReport, OxcDiagnostic> {
     let js::Program::Module(module) = program else {
         return Err(OxcDiagnostic::error("SWC emission requires an ES module"));
     };
-    if options.gating.is_some()
-        || options.dynamic_gating.is_some()
-        || options.environment.enable_emit_hook_guards.is_some()
-        || options.environment.enable_emit_instrument_forget.is_some()
-        || options.environment.enable_reset_cache_on_source_file_changes == Some(true)
-    {
-        return Err(OxcDiagnostic::error(
-            "SWC output does not support gating, hook guards, instrumentation or source hash resets",
-        ));
-    }
     if module
         .body
         .iter()
@@ -271,6 +221,13 @@ fn compile_selected(
     let unresolved = SyntaxContext::empty().apply_mark(unresolved_mark);
     let mut names = Names::default();
     program.visit_with(&mut names);
+    let mut references = super::gating::References::default();
+    if options.gating.is_some() || options.dynamic_gating.is_some() {
+        program.visit_with(&mut references);
+    }
+    let mut imports = super::imports::Imports::default();
+    let features =
+        super::imports::Runtime::prepare(&options, &mut names, &mut imports, source, file)?;
     let mut runtime = String::from("_c");
     let mut suffix = 2;
     while names.has_symbol_name(&runtime) {
@@ -282,6 +239,7 @@ fn compile_selected(
     let explicit = select.is_some();
     let allocator = oxc_allocator::Allocator::default();
     let settings = Settings {
+        dynamic: options.dynamic_gating.clone(),
         mode: (!explicit).then_some(options.compilation_mode),
         output: match CompilerOutputMode::from_opts(&options) {
             CompilerOutputMode::Lint => OutputMode::Lint,
@@ -296,6 +254,7 @@ fn compile_selected(
     };
     let mut context = Context { options, ..Default::default() };
     let mut edits = Replacements { unresolved, ..Default::default() };
+    let mut gates = super::gating::Gates::default();
     let mut helpers = Vec::new();
     let mut rewritten = Vec::new();
     super::lower_selected(
@@ -315,11 +274,26 @@ fn compile_selected(
             )
             .is_some();
             let opted_out = opt_out && !context.options.ignore_use_no_forget;
-            let (function, private) = match root {
+            let dynamic = context
+                .options
+                .dynamic_gating
+                .as_ref()
+                .map_or(Ok(None), |cfg| root.gate(base.0, cfg));
+            let gate = dynamic
+                .as_ref()
+                .ok()
+                .and_then(Option::as_ref)
+                .map(|g| g.gating.clone())
+                .or_else(|| context.options.gating.clone());
+            let (mut function, mut private) = match root {
                 Root::Declaration(f, _) => (f.ctxt, None),
                 Root::Arrow(a) => (a.ctxt, None),
                 Root::Expression(f) => (f.function.ctxt, f.ident.as_ref().map(|i| i.ctxt)),
             };
+            if gate.is_some() {
+                function = super::gating::fresh(top);
+                private = private.map(|_| super::gating::fresh(top));
+            }
             let sibling = matches!(root, Root::Declaration(..));
             let helper_scope = match root {
                 Root::Declaration(_, Some(id)) => id.ctxt,
@@ -328,6 +302,11 @@ fn compile_selected(
             ctx.env.allow_outer_lexical_outlining = sibling;
 
             let compile = || {
+                if let Err(errors) = dynamic
+                    && !root.directives().any(|d| matches!(d, "use memo" | "use forget"))
+                {
+                    return Err(errors);
+                }
                 suppressions.check(root.span(), base)?;
                 let hir = result?;
                 if (explicit && hir.is_async) || hir.generator {
@@ -361,6 +340,7 @@ fn compile_selected(
                         }
                         let bindings = codegen::Bindings {
                             base,
+                            features: &features,
                             types: &scopes.types,
                             source,
                             top,
@@ -379,14 +359,14 @@ fn compile_selected(
                             func,
                             env,
                             identifiers,
-                            &runtime,
+                            Some(&runtime),
                             &bindings,
                             function,
                             private,
                         )?;
                         let mut outlined = Vec::with_capacity(entries.len());
                         for entry in entries {
-                            bindings.outlined(&entry.func, env, &runtime, &mut outlined)?;
+                            bindings.outlined(&entry.func, env, &mut outlined)?;
                         }
                         outlined.append(&mut output.factories);
                         Ok((output, outlined))
@@ -394,7 +374,7 @@ fn compile_selected(
                 )
             };
             match compile() {
-                Ok(FunctionResult::Compiled((output, outlined))) if !opted_out => {
+                Ok(FunctionResult::Compiled((mut output, outlined))) if !opted_out => {
                     for helper in &outlined {
                         names.0.insert(helper.ident.sym.clone());
                     }
@@ -409,10 +389,31 @@ fn compile_selected(
                     }
                     context.report.compiled += 1;
                     context.report.memo_slots += output.slots;
-                    if comments.is_some() {
-                        rewritten.push(root.span());
+                    if let Some(gate) = gate {
+                        let types = match root {
+                            Root::Declaration(f, _) => &f.type_params,
+                            Root::Expression(f) => &f.function.type_params,
+                            Root::Arrow(a) => &a.type_params,
+                        };
+                        if let Some(types) = types {
+                            super::typescript::erase_generics(&mut output.body, types, unresolved);
+                        }
+                        let local =
+                            imports.reserve(&mut names, &gate.source, &gate.import_specifier_name);
+                        gates.insert(
+                            root,
+                            js::Ident::new(local.into(), SP, top),
+                            (function, private),
+                            output,
+                            &mut names,
+                            &references,
+                        );
+                    } else {
+                        if comments.is_some() {
+                            rewritten.push(root.span());
+                        }
+                        edits.functions.insert(base.0 + offset, output);
                     }
-                    edits.functions.insert(base.0 + offset, output);
                 }
                 Ok(_) => context.report.skipped += 1,
                 Err(errors) => {
@@ -427,19 +428,26 @@ fn compile_selected(
     if context.report.fatal {
         context.report.compiled = 0;
         context.report.memo_slots = 0;
-    } else if !edits.functions.is_empty() {
+    } else if context.report.compiled != 0 {
         if let Some(comments) = comments {
             rewritten.sort_unstable_by_key(|s| s.lo);
             super::comments::reattach(comments, &rewritten, &edits.functions);
         }
-        program.visit_mut_with(&mut edits);
+        if !edits.functions.is_empty() || !edits.siblings.is_empty() {
+            program.visit_mut_with(&mut edits);
+        }
+        gates.apply(program);
         debug_assert!(
             edits.functions.is_empty() && edits.siblings.is_empty() && edits.pending.is_empty()
         );
         let js::Program::Module(module) = program else { unreachable!() };
-        if context.report.memo_slots > 0 {
-            add_runtime(module, prefix, runtime_module(&context.options.target), &runtime, top);
-        }
+        imports.apply(
+            module,
+            prefix,
+            top,
+            (context.report.memo_slots > 0)
+                .then(|| (runtime_module(&context.options.target), runtime.as_str())),
+        );
         module.body.extend(helpers);
     }
     Ok(context.report)
@@ -500,11 +508,11 @@ impl VisitMut for Replacements {
             }
             super::typescript::replace_params(f, out.params, out.slots == 0);
             f.body = Some(out.body);
-            if let Some(helpers) = self.siblings.remove(&f.span.lo.0) {
-                self.pending = helpers;
-            }
         } else {
             f.visit_mut_children_with(self);
+        }
+        if let Some(helpers) = self.siblings.remove(&f.span.lo.0) {
+            self.pending = helpers;
         }
     }
 
