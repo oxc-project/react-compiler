@@ -159,7 +159,7 @@ pub fn transform(
 /// Compile a JavaScript or TypeScript React module, synchronously on current thread.
 ///
 /// The React Compiler runs first on the pristine AST. TypeScript syntax is
-/// removed and configured JSX transforms run afterwards.
+/// removed unless preserved, and configured JSX transforms run afterwards.
 ///
 /// @param filename - Name of the file being transformed.
 /// @param sourceText - Source code
@@ -192,17 +192,18 @@ fn transform_impl(
     let options = options.unwrap_or_default();
     let report_diagnostics = options.report_react_compiler_diagnostics();
     let mut outcomes = options.report_compilation_outcomes().then(Vec::new);
-    let (react_compiler_options, transform_options) = match options.resolve(filename) {
-        Ok(options) => options,
-        Err(error) => {
-            // Options error is not an error in the source text, so don't produce a codeframe
-            return TransformResult {
-                fatal: true,
-                errors: vec![OxcError::from(&error)],
-                ..TransformResult::default()
-            };
-        }
-    };
+    let (react_compiler_options, transform_options, preserve_typescript) =
+        match options.resolve(filename) {
+            Ok(options) => options,
+            Err(error) => {
+                // Options error is not an error in the source text, so don't produce a codeframe
+                return TransformResult {
+                    fatal: true,
+                    errors: vec![OxcError::from(&error)],
+                    ..TransformResult::default()
+                };
+            }
+        };
 
     let source = napi_source.source(source_type);
     let allocator = source.allocator();
@@ -258,8 +259,15 @@ fn transform_impl(
             SemanticBuilder::new().with_enum_eval(true).build(&program).semantic.into_scoping();
     }
 
+    // The transformer removes TypeScript syntax from TypeScript programs. Presenting the
+    // program as JavaScript keeps its type syntax in the AST for codegen to print.
+    let program_source_type = program.source_type;
+    if preserve_typescript {
+        program.source_type = program_source_type.with_javascript(true);
+    }
     let transformer_return = Transformer::new(allocator, Path::new(filename), &transform_options)
         .build_with_scoping(scoping, &mut program);
+    program.source_type = program_source_type;
     let transform_has_errors = transformer_return.diagnostics.has_errors();
     diagnostics.extend(transformer_return.diagnostics);
     let compilation_outcomes = into_compilation_outcomes(outcomes, source_text);
