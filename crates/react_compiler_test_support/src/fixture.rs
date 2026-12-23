@@ -21,15 +21,20 @@ use react_compiler_core::{
 
 /// Build the per-fixture `SourceType` + `PluginOptions` from the first-line pragmas.
 pub fn parse_pragma(source: &str) -> (SourceType, PluginOptions) {
-    // Upstream `snap` defaults: compile everything, surface every error.
-    let mut options = PluginOptions {
-        compilation_mode: CompilationMode::All,
-        panic_threshold: PanicThreshold::AllErrors,
-        ..PluginOptions::default()
-    };
-    // Mirror the snap runner's test `moduleTypeProvider`; unlisted modules fall back to
-    // oxc's default provider. Include Sprout helpers and the magic validation modules.
-    options.environment.module_type_provider = Some(test_module_type_provider());
+    parse_pragma_with_defaults(source, false)
+}
+
+/// Sprout also exercises the public plugin defaults. Explicit fixture options
+/// still apply, including custom macros and gates required by the input.
+pub fn parse_pragma_with_defaults(source: &str, defaults: bool) -> (SourceType, PluginOptions) {
+    let mut options = PluginOptions::default();
+    if !defaults {
+        // Upstream `snap` defaults: compile everything, surface every error.
+        options.compilation_mode = CompilationMode::All;
+        options.panic_threshold = PanicThreshold::AllErrors;
+        // The snap test provider includes Sprout helpers and validation modules.
+        options.environment.module_type_provider = Some(test_module_type_provider());
+    }
 
     let mut is_script = false;
     // Fixture headers are normalised to the canonical `@key:value` / bare `@key` shape,
@@ -84,11 +89,13 @@ pub fn parse_pragma(source: &str) -> (SourceType, PluginOptions) {
     // let it override whatever the directive loop parsed. Without this, fixtures that set
     // `@enablePreserveExistingMemoizationGuarantees:false` still hit `ValidatePreservedManual-
     // Memoization` and bail with a spurious "memoization could not be preserved" error.
-    options.environment.validate_preserve_existing_memoization_guarantees = source
-        .lines()
-        .next()
-        .unwrap_or("")
-        .contains("@validatePreserveExistingMemoizationGuarantees");
+    if !defaults {
+        options.environment.validate_preserve_existing_memoization_guarantees = source
+            .lines()
+            .next()
+            .unwrap_or("")
+            .contains("@validatePreserveExistingMemoizationGuarantees");
+    }
 
     // Upstream parses every (non-Flow) fixture with the TypeScript + JSX plugins,
     // regardless of extension, and as a module unless `@script` — so injected runtime

@@ -317,7 +317,7 @@ fn module_modes() {
                 PluginOptions::default()
             };
             options.compilation_mode = mode;
-            let mut count = 0;
+            let mut rejected = Vec::new();
             let mut roots = 0;
             let mut slots = 0;
             for path in module_files(dir, ts) {
@@ -326,10 +326,16 @@ fn module_modes() {
                 {
                     roots += stats.roots;
                     slots += stats.slots;
-                    count += 1;
+                } else {
+                    rejected.push(snapshot::fixture_name(&path));
                 }
             }
-            assert!(count >= if ts { 312 } else { 1852 });
+            rejected.sort_unstable();
+            let expected = if ts { &[][..] } else { parser::JS_MODULE_ERRORS };
+            assert_eq!(
+                rejected, expected,
+                "parser exceptions (ts={ts}, {mode:?}, features={features})"
+            );
             assert!(roots > 0 && slots > 0);
         }
     });

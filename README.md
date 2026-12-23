@@ -31,8 +31,9 @@ remain stable in the oxc mirror. Only the OXC suite writes snapshots.
 The SWC suite checks the OXC reference against those snapshots, then compares both
 frontends' diagnostics, lint results, per-function outcomes and normalized output.
 It also checks HIR and resolved bindings. [Known parser differences](crates/swc_react_compiler/tests/parity/parser.rs)
-are checked explicitly. The SWC runtime checks use Node.js. Run `just sprout` for the full
-runtime suite.
+are checked explicitly. Run [Sprout](tasks/sprout/) with `just sprout` to compare runtime
+behavior using both the fixture settings and default inference. The SWC run includes
+hygiene and the fixer before printing.
 
 ## Relationship with oxc
 

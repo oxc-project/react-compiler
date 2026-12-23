@@ -1412,6 +1412,7 @@ dependencies = [
  "swc_ecma_codegen",
  "swc_ecma_parser",
  "swc_ecma_transforms_base",
+ "swc_ecma_visit",
  "swc_react_compiler",
 ]
 

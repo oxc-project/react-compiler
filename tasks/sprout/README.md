@@ -6,13 +6,19 @@ prints its own AST. Run the following commands after installing workspace depend
 ```sh
 just sprout
 just sprout --filter sprout/
-just sprout --backend swc --filter gating
+just sprout --backend swc --mode fixture --filter gating
+just sprout --mode default
 pnpm --dir tasks/sprout test-harness
 ```
 
-The Rust bridge compiles the fixture sources using the same pragma parser and
-type providers as the compiler snapshot suite. JavaScript workers lower the
-original and compiled sources with the same Babel transforms, render them with
+Each backend runs every executable input twice. The `fixture` run uses the
+snapshot pragmas and test type providers. The `default` run keeps the same
+source type and starts with the public compiler defaults, including component
+and hook inference. Both runs honor explicit fixture pragmas. SWC runs the
+resolver once before compilation, then hygiene and the fixer before printing.
+Sprout preserves FBT tag bindings for the Babel macro pass after printing. Use `--mode` to select one configuration.
+
+JavaScript workers lower the original and compiled sources with the same Babel transforms, render them with
 React, and compare output, exceptions, and console logs. Each lane has a separate
 React environment. Each render runs in async `act`, and HTML is captured after
 promise-driven React updates settle. Final unmounts and their promise

@@ -30,6 +30,7 @@ swc_ecma_ast = { workspace = true, optional = true }
 swc_ecma_codegen = { workspace = true, optional = true }
 swc_ecma_parser = { workspace = true, optional = true }
 swc_ecma_transforms_base = { workspace = true, optional = true }
+swc_ecma_visit = { workspace = true, optional = true }
 swc_react_compiler = { workspace = true, optional = true }
 
 [features]
@@ -40,4 +41,5 @@ swc = [
   "dep:swc_ecma_parser",
   "dep:swc_ecma_transforms_base",
   "dep:swc_react_compiler",
+  "dep:swc_ecma_visit",
 ]

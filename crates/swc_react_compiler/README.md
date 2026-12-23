@@ -52,6 +52,11 @@ binding can share a spelling with a generated global such as `DEV`.
 Syntax contexts distinguish them in the AST, and hygiene preserves that
 distinction in text. See the [TSX host example](examples/host.rs).
 
+Run JSX macros such as FBT before hygiene. The resolver treats lowercase
+JSX tags as intrinsic elements, so hygiene can rename a same-named import
+independently of its tag. [Sprout](../../tasks/sprout/src/swc.rs) shows how
+to preserve the association when a Babel macro runs after printing.
+
 ### Selection and options
 
 The default mode infers components and hooks, including direct callbacks to

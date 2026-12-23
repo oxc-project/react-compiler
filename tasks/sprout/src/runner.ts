@@ -14,7 +14,7 @@ const root = resolve(import.meta.dirname, "../../..");
 const fixturesRoot = resolve(root, "crates/oxc_react_compiler/fixtures");
 const extensions = new Set([".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"]);
 const { values } = parseArgs({
-  options: { filter: { type: "string" }, backend: { type: "string" } },
+  options: { filter: { type: "string" }, backend: { type: "string" }, mode: { type: "string" } },
 });
 const inputs: { path: string; source: string }[] = [];
 const excluded = new Map<string, number>();
@@ -39,10 +39,19 @@ if (inputs.length === 0) throw new Error("No runnable fixtures selected");
 if (values.backend && !["oxc", "swc"].includes(values.backend)) {
   throw new Error("--backend must be oxc or swc");
 }
-if (values.backend !== "swc") await run("oxc");
-if (values.backend !== "oxc") await run("swc");
+if (values.mode && !["fixture", "default"].includes(values.mode)) {
+  throw new Error("--mode must be fixture or default");
+}
+for (const backend of ["oxc", "swc"] as const) {
+  if (values.backend && values.backend !== backend) continue;
+  for (const mode of ["fixture", "default"] as const) {
+    if (values.mode && values.mode !== mode) continue;
+    // oxlint-disable-next-line no-await-in-loop -- Keep each run's workers and output isolated.
+    await run(backend, mode);
+  }
+}
 
-async function run(backend: "oxc" | "swc"): Promise<void> {
+async function run(backend: "oxc" | "swc", mode: "fixture" | "default"): Promise<void> {
   const compilation = spawnSync(
     "cargo",
     [
@@ -55,6 +64,7 @@ async function run(backend: "oxc" | "swc"): Promise<void> {
       ...(backend === "swc" ? ["--features", "swc"] : []),
       "--",
       backend,
+      mode,
     ],
     {
       cwd: root,
@@ -120,7 +130,7 @@ async function run(backend: "oxc" | "swc"): Promise<void> {
           if (values.filter) process.stdout.write(`PASS ${fixture.path}\n${result.value}\n`);
         } else {
           failed++;
-          process.stderr.write(`FAIL ${fixture.path}\n${result.value}\n\n`);
+          process.stderr.write(`FAIL (${backend}, ${mode}) ${fixture.path}\n${result.value}\n\n`);
         }
       }
     } finally {
@@ -131,7 +141,7 @@ async function run(backend: "oxc" | "swc"): Promise<void> {
     Array.from({ length: Math.min(2, availableParallelism(), fixtures.length) }, runWorker),
   );
   process.stdout.write(
-    `Sprout (${backend}): ${passed} passed, ${failed} failed, ${[...excluded.values()].reduce((a, b) => a + b, 0)} excluded\n`,
+    `Sprout (${backend}, ${mode}): ${passed} passed, ${failed} failed, ${[...excluded.values()].reduce((a, b) => a + b, 0)} excluded\n`,
   );
   for (const [reason, count] of [...excluded].sort(([a], [b]) => a.localeCompare(b))) {
     process.stdout.write(`  ${count}: ${reason}\n`);
