@@ -40,12 +40,17 @@ if report.fatal {
     // Report the diagnostics to the host. The module is unchanged.
     return Err(report.diagnostics);
 }
-program = program.apply(fixer(Some(&comments)));
+// Apply downstream TypeScript and JSX passes here, before hygiene.
+program = program.apply(hygiene()).apply(fixer(Some(&comments)));
 ```
 
 Use the original SWC `SourceFile` and stay in the same `GLOBALS` context
 throughout. The adapter writes native, resolved nodes. No additional
 resolver pass is required. The caller owns printing and source maps.
+Run the host's normal hygiene or renaming pass before printing. A local
+binding can share a spelling with a generated global such as `DEV`.
+Syntax contexts distinguish them in the AST, and hygiene preserves that
+distinction in text. See the [TSX host example](../../tasks/frontend-poc/examples/host.rs).
 
 ### Selection and options
 
