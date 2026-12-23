@@ -115,6 +115,11 @@ fn ratio(large: usize, small: usize) -> f64 {
     (large as f64) / (small.max(1) as f64)
 }
 
+mod aliasing_ranges;
+pub use aliasing_ranges::perf_aliasing_ranges_chained_mutations_linear_scaling;
+pub use aliasing_ranges::perf_loop_mutations_aliasing_effects_linear_scaling;
+pub use aliasing_ranges::perf_sibling_async_closures_linear_scaling;
+
 mod lowering_env;
 pub use lowering_env::perf_multi_component_linear_lowering_scaling;
 
@@ -136,6 +141,9 @@ macro_rules! allocation_tests {
         $crate::register_tests!(
             allocations,
             $adapter,
+            perf_loop_mutations_aliasing_effects_linear_scaling,
+            perf_sibling_async_closures_linear_scaling,
+            perf_aliasing_ranges_chained_mutations_linear_scaling,
             perf_multi_component_linear_lowering_scaling,
             perf_single_rich_linear_scope_and_dep_scaling,
             perf_optional_member_chain_fixpoint_converges_fast,

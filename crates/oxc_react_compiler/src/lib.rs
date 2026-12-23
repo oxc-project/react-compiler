@@ -1,30 +1,29 @@
-use oxc_allocator::Allocator;
-
 mod react_compiler;
 mod react_compiler_lowering;
 mod react_compiler_reactive_scopes;
 mod scope;
 
-use react_compiler_core::{diagnostics, options, react_compiler_hir};
-
-use crate::react_compiler::entrypoint::imports::{
-    has_memo_cache_function_import, validate_restricted_imports,
-};
-use crate::react_compiler::entrypoint::program::compile_program;
-
-pub use crate::diagnostics::{ErrorCategory, LintDiagnostic};
-pub use crate::react_compiler::entrypoint::compile_result::{
-    CompileResult, FunctionCompilationOutcome, FunctionCompilationOutcomeKind,
-};
-pub use crate::react_compiler::entrypoint::program::{CompileOutput, react_wrapper_callee_name};
-
-pub use react_compiler_core::config::*;
-
+use oxc_allocator::Allocator;
 use oxc_ast::ast::Program;
 use oxc_diagnostics::Diagnostics;
 use oxc_semantic::Semantic;
+use react_compiler_core::{diagnostics, options, react_compiler_hir};
 
-pub use diagnostics::LintResult;
+use crate::react_compiler::entrypoint::{
+    imports::{has_memo_cache_function_import, validate_restricted_imports},
+    program::compile_program,
+};
+
+pub use crate::{
+    diagnostics::{ErrorCategory, LintDiagnostic, LintResult},
+    react_compiler::entrypoint::{
+        compile_result::{
+            CompileResult, FunctionCompilationOutcome, FunctionCompilationOutcomeKind,
+        },
+        program::{CompileOutput, react_wrapper_callee_name, source_may_contain_hook_call},
+    },
+};
+pub use react_compiler_core::config::*;
 
 /// Run the React Compiler on a pre-parsed program.
 ///

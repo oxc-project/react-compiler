@@ -31,27 +31,27 @@ use rustc_hash::FxHashMap;
 use super::numbers::{int32, string_to_number};
 use oxc_allocator::Allocator;
 use oxc_diagnostics::OxcDiagnostic;
-use oxc_str::{Ident, Str};
-use oxc_syntax::identifier::is_identifier_name;
-use oxc_syntax::keyword::is_reserved_keyword;
-use oxc_syntax::number::ToJsString;
-
-use crate::react_compiler_hir::environment::Environment;
-use crate::react_compiler_hir::{
-    BlockKind, FloatValue, FunctionId, GotoVariant, HirFunction, IdentifierId, InstructionId,
-    InstructionValue, ManualMemoDependencyRoot, NonLocalBinding, Phi, Place, PrimitiveValue,
-    PropertyLiteral, Terminal, UnaryOperator, assert_consistent_identifiers,
-    assert_terminal_successors_exist,
-};
-use crate::react_compiler_lowering::{
-    mark_instruction_ids, mark_predecessors, remove_unreachable_targets, reorder_blocks,
-};
-use crate::react_compiler_ssa::eliminate_redundant_phi;
-use crate::react_compiler_ssa::enter_ssa::placeholder_function;
 use oxc_span::Span;
+use oxc_str::{Ident, Str};
 use oxc_syntax::operator::{BinaryOperator, UpdateOperator};
+use oxc_syntax::{
+    identifier::is_identifier_name, keyword::is_reserved_keyword, number::ToJsString,
+};
 
-use crate::react_compiler_optimization::merge_consecutive_blocks::merge_consecutive_blocks;
+use crate::{
+    react_compiler_hir::{
+        BlockKind, FloatValue, FunctionId, GotoVariant, HirFunction, IdentifierId, InstructionId,
+        InstructionValue, ManualMemoDependencyRoot, NonLocalBinding, Phi, Place, PrimitiveValue,
+        PropertyLiteral, Terminal, UnaryOperator, assert_consistent_identifiers,
+        assert_terminal_successors_exist, environment::Environment,
+    },
+    react_compiler_lowering::{
+        cleanup_unreachable_terminals, mark_instruction_ids, mark_predecessors,
+        reverse_postorder_blocks_in_place,
+    },
+    react_compiler_optimization::merge_consecutive_blocks::merge_consecutive_blocks,
+    react_compiler_ssa::{eliminate_redundant_phi, enter_ssa::placeholder_function},
+};
 
 // =============================================================================
 // Constant type — mirrors TS `type Constant = Primitive | LoadGlobal`
@@ -106,8 +106,9 @@ fn constant_propagation_impl<'a>(
          * If terminals have changed then blocks may have become newly unreachable.
          * Re-run minification of the graph (incl reordering instruction ids)
          */
-        reorder_blocks(&mut func.body, env.allocator);
-        remove_unreachable_targets(&mut func.body);
+        if reverse_postorder_blocks_in_place(&mut func.body, env.allocator) {
+            cleanup_unreachable_terminals(&mut func.body);
+        }
         mark_instruction_ids(&mut func.body, &mut func.instructions);
         mark_predecessors(&mut func.body);
 
@@ -130,8 +131,10 @@ fn constant_propagation_impl<'a>(
          */
         merge_consecutive_blocks(func, &mut env.functions, env.allocator)?;
 
-        assert_consistent_identifiers(func, &env.identifiers)?;
-        assert_terminal_successors_exist(func)?;
+        if cfg!(debug_assertions) {
+            assert_consistent_identifiers(func, &env.identifiers)?;
+            assert_terminal_successors_exist(func)?;
+        }
     }
     Ok(())
 }

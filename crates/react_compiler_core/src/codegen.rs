@@ -31,9 +31,15 @@ pub fn jsx_attribute_needs_expression(s: &str) -> bool {
         })
 }
 
-/// A snapshot copies handles, never the frontend ASTs they refer to.
+mod temporaries;
+
+/// Changes to inlined expressions are undone at block and function boundaries.
+/// This avoids copying the entire table (including native ASTs) for each block.
 pub struct State<'a, T> {
     allocator: &'a Allocator,
+    temp_trail: Vec<(DeclarationId, Option<Option<T>>)>,
+    outer_mark: usize,
+    temp_def_uses: Vec<u8>,
     pub temp: FxHashMap<DeclarationId, Option<T>>,
     pub unique_identifiers: IdentHashSet<'a>,
     cache_name: Option<Ident<'a>>,
@@ -45,12 +51,15 @@ pub struct State<'a, T> {
     next_jsx_temp_index: u32,
 }
 
-impl<'a, T: Clone> State<'a, T> {
+impl<'a, T> State<'a, T> {
     pub fn new(allocator: &'a Allocator, unique_identifiers: IdentHashSet<'a>) -> Self {
         Self {
             allocator,
             unique_identifiers,
             temp: FxHashMap::default(),
+            temp_trail: Vec::new(),
+            outer_mark: 0,
+            temp_def_uses: Vec::new(),
             cache_name: None,
             declarations: FxHashSet::default(),
             hoisted: Vec::new(),
@@ -64,21 +73,47 @@ impl<'a, T: Clone> State<'a, T> {
     /// Their declaration set and memo slots are local to the function.
     pub fn nested(&mut self) -> Self {
         Self {
-            temp: self.temp.clone(),
+            outer_mark: self.temp_trail.len(),
+            temp: std::mem::take(&mut self.temp),
+            temp_trail: std::mem::take(&mut self.temp_trail),
+            temp_def_uses: std::mem::take(&mut self.temp_def_uses),
             next_temp_index: self.next_temp_index,
             next_jsx_temp_index: self.next_jsx_temp_index,
             ..Self::new(self.allocator, std::mem::take(&mut self.unique_identifiers))
         }
     }
-    pub fn finish_nested(&mut self, inner: Self) {
+    pub fn finish_nested(&mut self, mut inner: Self) {
+        inner.restore_temp(inner.outer_mark);
+        self.temp = inner.temp;
+        self.temp_trail = inner.temp_trail;
+        self.temp_def_uses = inner.temp_def_uses;
         self.unique_identifiers = inner.unique_identifiers;
         self.next_temp_index = inner.next_temp_index;
         self.next_jsx_temp_index = inner.next_jsx_temp_index;
     }
+    pub fn set_temp(&mut self, id: DeclarationId, value: Option<T>) {
+        let previous = self.temp.insert(id, value);
+        self.temp_trail.push((id, previous));
+    }
+    fn restore_temp(&mut self, mark: usize) {
+        while self.temp_trail.len() > mark {
+            let (id, previous) = self.temp_trail.pop().unwrap();
+            if let Some(value) = previous {
+                self.temp.insert(id, value);
+            } else {
+                self.temp.remove(&id);
+            }
+        }
+    }
+    pub fn single_use(&self, id: DeclarationId) -> bool {
+        temporaries::single_use(&self.temp_def_uses, id)
+    }
     pub fn register_parameters(&mut self, env: &Environment<'a>, func: &ReactiveFunction<'a>) {
+        self.temp_def_uses.resize(env.identifiers.len().max(self.temp_def_uses.len()), 0);
+        temporaries::count_codegen_temp_def_uses(func, env, &mut self.temp_def_uses);
         let mut register = |place: &Place| {
             let id = env.identifiers[place.identifier].declaration_id;
-            self.temp.insert(id, None);
+            self.set_temp(id, None);
             self.declarations.insert(id);
         };
         if let Some(place) = &func.self_binding {
@@ -241,13 +276,13 @@ pub enum LvalueRef<'a> {
 /// the host AST. A backend owns its builder and controls all AST allocation.
 pub trait Emitter<'a>: Sized {
     type Value;
-    fn temporary(&self, value: Self::Value) -> Self::Temp;
+    fn temporary(&self, decl: DeclarationId, value: Self::Value) -> Self::Temp;
     fn expression(&self, value: Self::Value) -> Self::Expr;
     fn expression_statement(&self, value: Self::Expr, span: Option<oxc_span::Span>) -> Self::Stmt;
     type Expr;
     type Stmt;
     type Body: Statements<Self::Stmt>;
-    type Temp: Clone;
+    type Temp;
     fn env(&self) -> &Environment<'a>;
     fn state(&self) -> &State<'a, Self::Temp>;
     fn state_mut(&mut self) -> &mut State<'a, Self::Temp>;
@@ -314,9 +349,9 @@ pub fn block<'a, E: Emitter<'a>>(
     cx: &mut E,
     body: &ReactiveBlock<'a>,
 ) -> Result<E::Body, OxcDiagnostic> {
-    let saved = cx.state().temp.clone();
+    let saved = cx.state().temp_trail.len();
     let result = inline_block(cx, body);
-    cx.state_mut().temp = saved;
+    cx.state_mut().restore_temp(saved);
     result
 }
 fn inline_block<'a, E: Emitter<'a>>(
@@ -351,7 +386,7 @@ pub fn sequence<'a, E: Emitter<'a>>(
     items: &[ReactiveInstruction<'a>],
     initializer: bool,
 ) -> Result<E::Body, OxcDiagnostic> {
-    let saved = initializer.then(|| cx.state().temp.clone());
+    let saved = initializer.then(|| cx.state().temp_trail.len());
     let mut body = cx.statements();
     for item in items {
         if let Some(stmt) = instruction(cx, item)? {
@@ -359,7 +394,7 @@ pub fn sequence<'a, E: Emitter<'a>>(
         }
     }
     if let Some(saved) = saved {
-        cx.state_mut().temp = saved;
+        cx.state_mut().restore_temp(saved);
     }
     Ok(body)
 }
@@ -404,7 +439,7 @@ fn instruction<'a, E: Emitter<'a>>(
                     let id = &cx.env().identifiers[place.identifier];
                     if id.name.is_none() {
                         let decl = id.declaration_id;
-                        cx.state_mut().temp.insert(decl, None);
+                        cx.state_mut().set_temp(decl, None);
                     }
                 }
             }
@@ -569,8 +604,8 @@ pub fn emit_assignment<'a, E: Emitter<'a>>(
         && !matches!(instr.value, ReactiveValue::Instruction(InstructionValue::StoreContext { .. }))
     {
         let decl = cx.env().identifiers[dest.identifier].declaration_id;
-        let temp = cx.temporary(value);
-        cx.state_mut().temp.insert(decl, Some(temp));
+        let temp = cx.temporary(decl, value);
+        cx.state_mut().set_temp(decl, Some(temp));
         return Ok(None);
     }
     emit_value(cx, instr, value)
@@ -590,8 +625,8 @@ pub fn emit_value<'a, E: Emitter<'a>>(
     let ident = &cx.env().identifiers[id];
     if ident.name.is_none() {
         let decl = ident.declaration_id;
-        let temp = cx.temporary(value);
-        cx.state_mut().temp.insert(decl, Some(temp));
+        let temp = cx.temporary(decl, value);
+        cx.state_mut().set_temp(decl, Some(temp));
         return Ok(None);
     }
     let name = cx.resolve(Some(id), cx.state().name(cx.env(), id)?);

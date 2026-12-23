@@ -11,7 +11,6 @@ use react_compiler_core::diagnostics::frontend_invariant;
 use oxc_diagnostics::OxcDiagnostic;
 use oxc_span::Span;
 use oxc_str::{Ident, IdentHashSet};
-use react_compiler_core::codegen::ReactiveFunctionVisitor;
 use react_compiler_core::codegen::{self, Emitter, LvalueRef, State, codegen_label, emit_value};
 use react_compiler_core::react_compiler_hir::{environment::Environment, *};
 use rustc_hash::FxHashMap;
@@ -187,25 +186,6 @@ struct Backend<'a, 'e> {
     function: SyntaxContext,
     body_scope: SyntaxContext,
     scope: SyntaxContext,
-    single_use: FxHashMap<DeclarationId, bool>,
-}
-
-// SWC owns expression trees. Cloning the entire expression for each link in
-// a.b.c... or f(g(h(...))) would make emission quadratic. Count temporary
-// operands once per function so a single consumer can take ownership.
-struct Uses<'a, 'e>(&'e Environment<'a>);
-impl<'a> ReactiveFunctionVisitor<'a> for Uses<'a, '_> {
-    type State = FxHashMap<DeclarationId, bool>;
-    fn env(&self) -> &Environment<'a> {
-        self.0
-    }
-
-    fn visit_place(&self, _: EvaluationOrder, p: &Place, uses: &mut Self::State) {
-        let ident = &self.0.identifiers[p.identifier];
-        if ident.name.is_none() {
-            uses.entry(ident.declaration_id).and_modify(|single| *single = false).or_insert(true);
-        }
-    }
 }
 
 pub(super) struct Output {
@@ -238,7 +218,6 @@ pub(super) fn generate<'a>(
         function,
         body_scope: function,
         scope: function,
-        single_use: FxHashMap::default(),
     };
     if let (Some(p), Some(ctxt)) = (&func.self_binding, private) {
         cx.set_context(p, ctxt);
@@ -424,7 +403,6 @@ impl<'a> Backend<'a, '_> {
         runtime: Option<&str>,
         guard: Option<&str>,
     ) -> Result<Output> {
-        Uses(self.env).visit_block(&func.body, &mut self.single_use);
         self.state.register_parameters(self.env, func);
         let mut params = Vec::with_capacity(func.params.len());
         for p in &func.params {
@@ -524,7 +502,7 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
     type Stmt = Stmt;
     type Body = Body;
     type Temp = Temp;
-    fn temporary(&self, value: Self::Value) -> Self::Temp {
+    fn temporary(&self, _: DeclarationId, value: Self::Value) -> Self::Temp {
         Temp::Expression(value.into())
     }
 
@@ -680,7 +658,7 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
 
     fn place(&mut self, p: &Place) -> Result<Box<Expr>> {
         let decl = self.env.identifiers[p.identifier].declaration_id;
-        if self.single_use.get(&decl) == Some(&true)
+        if self.state.single_use(decl)
             && let Some(Some(temp)) = self.state.temp.remove(&decl)
         {
             return Ok(match temp {
@@ -707,7 +685,7 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
             && let Some(dest) = instr.lvalue
         {
             let decl = self.env.identifiers[dest.identifier].declaration_id;
-            self.state.temp.insert(decl, Some(Temp::Method(lowered_func.func)));
+            self.state.set_temp(decl, Some(Temp::Method(lowered_func.func)));
             return Ok(None);
         }
         if let ReactiveValue::Instruction(InstructionValue::Debugger { .. }) = &instr.value {
@@ -735,7 +713,7 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
             && let Some(raw) = value.as_str()
         {
             let decl = self.env.identifiers[dest.identifier].declaration_id;
-            self.state.temp.insert(decl, Some(Temp::Text(raw.into())));
+            self.state.set_temp(decl, Some(Temp::Text(raw.into())));
             return Ok(None);
         }
         let expr = self.value(&instr.value)?;

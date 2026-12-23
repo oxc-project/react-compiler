@@ -34,22 +34,26 @@ fn explicit(value: &str) -> bool {
     matches!(value, "use memo" | "use forget")
 }
 
+#[inline]
+pub fn has_opt_in<'a>(
+    dynamic: Option<&DynamicGatingConfig>,
+    directives: impl Iterator<Item = (&'a str, Span)> + Clone,
+) -> bool {
+    directives.clone().any(|(s, _)| explicit(s))
+        || dynamic.is_some_and(|config| matches!(dynamic_gate(directives, config), Ok(Some(_))))
+}
+
 /// Both parsers support JS and TS functions, including callbacks to memo
 /// and forwardRef. Neither has Flow component or hook declarations.
 /// Only visit the body if the mode and name make it a candidate.
 #[inline]
-pub fn select_function<'a>(
+pub fn select_function(
     mode: CompilationMode,
-    dynamic: Option<&DynamicGatingConfig>,
-    directives: impl Iterator<Item = (&'a str, Span)> + Clone,
+    opted_in: bool,
     name: Option<&str>,
     wrapper: bool,
     inspect: impl FnOnce(Candidate) -> bool,
 ) -> Option<ReactFunctionType> {
-    let opted_in = mode != CompilationMode::All
-        && (directives.clone().any(|(s, _)| explicit(s))
-            || dynamic
-                .is_some_and(|config| matches!(dynamic_gate(directives, config), Ok(Some(_)))));
     if !opted_in && matches!(mode, CompilationMode::Annotation | CompilationMode::Syntax) {
         return None;
     }

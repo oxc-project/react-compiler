@@ -222,8 +222,10 @@ impl<
             };
             let Some(kind) = react_compiler_core::program::select_function(
                 mode,
-                self.settings.dynamic.as_ref(),
-                root.directives(self.base),
+                react_compiler_core::program::has_opt_in(
+                    self.settings.dynamic.as_ref(),
+                    root.directives(self.base),
+                ),
                 name,
                 wrapper,
                 |candidate| discovery::inspect_candidate(root, candidate),

@@ -681,11 +681,24 @@ pub fn unicode_whitespace_before_eslint_suppression_bails_out(transform_source: 
 
 #[macro_export]
 macro_rules! transform_tests {
-    ($adapter:path, reattach_inner_comments = $reattach:literal) => {
+    ($adapter:path, $lint:path, reattach_inner_comments = $reattach:literal) => {
         #[test]
         fn top_level_comments_are_preserved() {
             $crate::transform::top_level_comments_are_preserved($adapter, $reattach);
         }
+
+        $crate::register_tests!(
+            pipeline,
+            $adapter,
+            labeled_breaks_and_early_returns_preserve_rf_features,
+            iife_inlining_and_unreachable_hoisted_fn_rpo_stay_sound,
+        );
+        $crate::register_tests!(
+            pipeline,
+            $lint,
+            feature_gates_preserve_manual_memo_and_lint_validations,
+            feature_gates_preserve_reassigned_locals_and_params_in_closures,
+        );
 
         $crate::register_tests!(
             transform,

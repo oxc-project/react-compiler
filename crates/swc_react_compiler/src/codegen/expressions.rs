@@ -39,7 +39,6 @@ impl<'a> Backend<'a, '_> {
             state: self.state.nested(),
             plan: Default::default(),
             factories: Vec::new(),
-            single_use: FxHashMap::default(),
         };
         let Output { mut body, params, .. } = inner.function(&func, None, None)?;
         self.state.finish_nested(inner.state);

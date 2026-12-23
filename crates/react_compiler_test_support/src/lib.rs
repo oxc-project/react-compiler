@@ -4,6 +4,8 @@ pub mod fixture;
 #[cfg(feature = "suite")]
 pub mod allocations;
 #[cfg(feature = "suite")]
+pub mod pipeline;
+#[cfg(feature = "suite")]
 pub mod snapshot;
 #[cfg(feature = "suite")]
 pub mod transform;

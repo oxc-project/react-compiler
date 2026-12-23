@@ -10,20 +10,21 @@
 use std::mem::discriminant;
 
 use crate::react_compiler_utils::DenseBitSet;
+use oxc_allocator::{ArenaBox, ArenaVec, CloneIn};
 use oxc_diagnostics::OxcDiagnostic;
+use oxc_span::Span;
 use smallvec::SmallVec;
 
-use crate::diagnostics;
-use crate::react_compiler_hir::environment::Environment;
-use crate::react_compiler_hir::{
-    BasicBlock, BlockId, EvaluationOrder, GotoVariant, HirFunction, InstructionId,
-    InstructionValue, Place, PrimitiveValue, PrunedReactiveScopeBlock, ReactiveBlock,
-    ReactiveFunction, ReactiveInstruction, ReactiveLabel, ReactiveScopeBlock, ReactiveStatement,
-    ReactiveSwitchCase, ReactiveTerminal, ReactiveTerminalStatement, ReactiveTerminalTargetKind,
-    ReactiveValue, Terminal,
+use crate::{
+    diagnostics,
+    react_compiler_hir::{
+        BasicBlock, BlockId, EvaluationOrder, GotoVariant, HirFunction, InstructionId,
+        InstructionValue, Place, PrimitiveValue, PrunedReactiveScopeBlock, ReactiveBlock,
+        ReactiveFunction, ReactiveInstruction, ReactiveLabel, ReactiveScopeBlock,
+        ReactiveStatement, ReactiveSwitchCase, ReactiveTerminal, ReactiveTerminalStatement,
+        ReactiveTerminalTargetKind, ReactiveValue, Terminal, environment::Environment,
+    },
 };
-use oxc_allocator::{ArenaBox, ArenaVec, CloneIn};
-use oxc_span::Span;
 
 /// Convert the HIR CFG into a tree-structured ReactiveFunction.
 pub fn build_reactive_function<'a>(
@@ -307,11 +308,10 @@ impl<'a, 'b, 'h> Driver<'a, 'b, 'h> {
         // Each terminal that would tail-call visit_block(fallthrough, block_value)
         // instead sets next_block and continues the loop.
         loop {
-            // Extract data from block before any mutable operations
             let block = &self.hir.body.blocks[&block_id];
             let block_id_val = block.id;
-            let instructions: Vec<_> = block.instructions.iter().copied().collect();
-            let terminal = block.terminal.clone_in(self.env.allocator);
+            let instructions = &block.instructions[..];
+            let terminal = &block.terminal;
             let terminal_source_span = terminal.span().copied().unwrap_or_default();
 
             if !self.cx.emitted.insert(block_id_val.index()) {
@@ -319,7 +319,7 @@ impl<'a, 'b, 'h> Driver<'a, 'b, 'h> {
             }
 
             // Emit instructions
-            for instr_id in &instructions {
+            for instr_id in instructions {
                 let instr = &self.hir.instructions[instr_id.index()];
                 block_value.push(ReactiveStatement::Instruction(ReactiveInstruction {
                     id: instr.id,
@@ -330,11 +330,10 @@ impl<'a, 'b, 'h> Driver<'a, 'b, 'h> {
             }
 
             // Process terminal
-            // Only switches routinely schedule more than one target.
-            let mut schedule_ids = SmallVec::<[u32; 1]>::new();
+            let mut schedule_ids: SmallVec<[u32; 2]> = SmallVec::new();
             let mut next_block: Option<BlockId> = None;
 
-            match &terminal {
+            match terminal {
                 Terminal::If {
                     test,
                     consequent,
@@ -389,8 +388,7 @@ impl<'a, 'b, 'h> Driver<'a, 'b, 'h> {
                                 alternate_span: *alternate_span,
                                 id: *id,
                             },
-                            label:
-                                fallthrough_id.map(|ft| ReactiveLabel { id: ft, implicit: false }),
+                            label: make_label(fallthrough_id),
                             span: terminal_source_span,
                         },
                     )));
@@ -445,8 +443,7 @@ impl<'a, 'b, 'h> Driver<'a, 'b, 'h> {
                                 cases: reactive_cases,
                                 id: *id,
                             },
-                            label:
-                                fallthrough_id.map(|ft| ReactiveLabel { id: ft, implicit: false }),
+                            label: make_label(fallthrough_id),
                             span: terminal_source_span,
                         },
                     )));
@@ -489,8 +486,7 @@ impl<'a, 'b, 'h> Driver<'a, 'b, 'h> {
                                 test: test_result.value,
                                 id: *id,
                             },
-                            label:
-                                fallthrough_id.map(|ft| ReactiveLabel { id: ft, implicit: false }),
+                            label: make_label(fallthrough_id),
                             span: terminal_source_span,
                         },
                     )));
@@ -538,8 +534,7 @@ impl<'a, 'b, 'h> Driver<'a, 'b, 'h> {
                                 loop_block_span: *loop_block_span,
                                 id: *id,
                             },
-                            label:
-                                fallthrough_id.map(|ft| ReactiveLabel { id: ft, implicit: false }),
+                            label: make_label(fallthrough_id),
                             span: terminal_source_span,
                         },
                     )));
@@ -604,8 +599,7 @@ impl<'a, 'b, 'h> Driver<'a, 'b, 'h> {
                                 loop_block_span: *loop_block_span,
                                 id: *id,
                             },
-                            label:
-                                fallthrough_id.map(|ft| ReactiveLabel { id: ft, implicit: false }),
+                            label: make_label(fallthrough_id),
                             span: terminal_source_span,
                         },
                     )));
@@ -666,8 +660,7 @@ impl<'a, 'b, 'h> Driver<'a, 'b, 'h> {
                                 id: *id,
                                 span: *span,
                             },
-                            label:
-                                fallthrough_id.map(|ft| ReactiveLabel { id: ft, implicit: false }),
+                            label: make_label(fallthrough_id),
                             span: terminal_source_span,
                         },
                     )));
@@ -722,8 +715,7 @@ impl<'a, 'b, 'h> Driver<'a, 'b, 'h> {
                                 id: *id,
                                 span: *span,
                             },
-                            label:
-                                fallthrough_id.map(|ft| ReactiveLabel { id: ft, implicit: false }),
+                            label: make_label(fallthrough_id),
                             span: terminal_source_span,
                         },
                     )));
@@ -758,8 +750,7 @@ impl<'a, 'b, 'h> Driver<'a, 'b, 'h> {
                                 block_span: *block_span,
                                 id: *id,
                             },
-                            label:
-                                fallthrough_id.map(|ft| ReactiveLabel { id: ft, implicit: false }),
+                            label: make_label(fallthrough_id),
                             span: terminal_source_span,
                         },
                     )));
@@ -784,13 +775,13 @@ impl<'a, 'b, 'h> Driver<'a, 'b, 'h> {
                         schedule_ids.push(self.cx.schedule(ft, "if")?);
                     }
 
-                    let result = self.visit_value_block_terminal(&terminal)?;
+                    let result = self.visit_value_block_terminal(terminal)?;
                     self.cx.unschedule_all(&schedule_ids)?;
                     block_value.push(ReactiveStatement::Instruction(ReactiveInstruction {
                         id: result.id,
                         lvalue: Some(result.place),
                         value: result.value,
-                        span: *terminal_span(&terminal),
+                        span: *terminal_span(terminal),
                     }));
 
                     next_block = fallthrough_id;
@@ -857,8 +848,7 @@ impl<'a, 'b, 'h> Driver<'a, 'b, 'h> {
                                 handler_span: *handler_span,
                                 id: *id,
                             },
-                            label:
-                                fallthrough_id.map(|ft| ReactiveLabel { id: ft, implicit: false }),
+                            label: make_label(fallthrough_id),
                             span: terminal_source_span,
                         },
                     )));
@@ -1455,4 +1445,8 @@ fn terminal_span<'t>(terminal: &'t Terminal<'_>) -> &'t Option<Span> {
         | Terminal::PrunedScope { span, .. }
         | Terminal::Try { span, .. } => span,
     }
+}
+
+fn make_label(fallthrough_id: Option<BlockId>) -> Option<ReactiveLabel> {
+    fallthrough_id.map(|id| ReactiveLabel { id, implicit: false })
 }

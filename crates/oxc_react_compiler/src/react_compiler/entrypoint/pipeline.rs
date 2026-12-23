@@ -4,11 +4,11 @@
 // LICENSE file in the root directory of this source tree.
 
 //! Compilation pipeline for a single function.
-use oxc_allocator::GetAllocator;
+use oxc_allocator::Allocator;
 use oxc_diagnostics::Diagnostics;
 
 use crate::react_compiler_hir::environment::{
-    CompiledEnvironmentTemplate, Environment, OutputMode,
+    CompiledEnvironmentTemplate, CompilerWorkspace, Environment, EnvironmentBuffers, OutputMode,
 };
 use crate::react_compiler_lowering::FunctionNode;
 use crate::react_compiler_lowering::lower;
@@ -33,7 +33,19 @@ impl PipelineContext for ProgramContext<'_> {
     }
 }
 
+struct ScratchResetGuard<'w>(&'w mut CompilerWorkspace);
+
+impl Drop for ScratchResetGuard<'_> {
+    fn drop(&mut self) {
+        self.0.reset_scratch();
+    }
+}
+
 /// Run the compilation pipeline on a single function.
+///
+/// Ephemeral HIR and `ReactiveFunction` allocations live in `workspace`'s
+/// resettable scratch arena (reset before returning), so only surviving
+/// emitted AST nodes are allocated in `ast.allocator()` (and 0 bytes in lint mode).
 ///
 /// On failure, returns the diagnostics of the failed compilation attempt.
 #[allow(clippy::too_many_arguments)]
@@ -43,10 +55,38 @@ pub fn compile_fn<'a, const EMIT: bool>(
     scope: &ScopeResolver<'_>,
     fn_type: ReactFunctionType,
     mode: CompilerOutputMode,
-    template: &CompiledEnvironmentTemplate<'a>,
+    template: &CompiledEnvironmentTemplate<'_>,
     context: &mut ProgramContext<'a>,
+    workspace: &mut CompilerWorkspace,
 ) -> Result<FunctionCompile<'a>, Diagnostics> {
-    let mut env = Environment::from_template(ast.allocator(), template);
+    let guard = ScratchResetGuard(workspace);
+    let (scratch, env_buffers) = guard.0.split_parts();
+    compile_fn_in_scratch::<EMIT>(
+        ast,
+        func,
+        scope,
+        fn_type,
+        mode,
+        template,
+        context,
+        scratch,
+        env_buffers,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_fn_in_scratch<'a: 'ir, 'tpl: 'ir, 'ir, const EMIT: bool>(
+    ast: &oxc_ast::builder::AstBuilder<'a>,
+    func: &FunctionNode<'_, 'a>,
+    scope: &ScopeResolver<'_>,
+    fn_type: ReactFunctionType,
+    mode: CompilerOutputMode,
+    template: &CompiledEnvironmentTemplate<'tpl>,
+    context: &mut ProgramContext<'a>,
+    scratch: &'ir Allocator,
+    env_buffers: &mut EnvironmentBuffers,
+) -> Result<FunctionCompile<'a>, Diagnostics> {
+    let mut env = Environment::from_template_and_buffers(scratch, template, env_buffers);
     env.fn_type = fn_type;
     env.output_mode = mode.into();
     env.instrument_fn_name = context.instrument_fn_name;
@@ -61,15 +101,16 @@ pub fn compile_fn<'a, const EMIT: bool>(
     if EMIT && let Some(table) = env.take_uid_table() {
         context.put_uid_table(table);
     }
+    env.recycle_buffers(env_buffers);
     result
 }
 
-fn run_compile_fn<'a, const EMIT: bool>(
+fn run_compile_fn<'a: 'ir, 'ir, const EMIT: bool>(
     ast: &oxc_ast::builder::AstBuilder<'a>,
     func: &FunctionNode<'_, 'a>,
     scope: &ScopeResolver<'_>,
     context: &mut ProgramContext<'a>,
-    env: &mut Environment<'a>,
+    env: &mut Environment<'ir>,
 ) -> Result<FunctionCompile<'a>, Diagnostics> {
     let (hir, preserved) = lower(func, scope, env)?;
     let source_hash = context.source_hash;

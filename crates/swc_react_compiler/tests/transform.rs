@@ -11,7 +11,11 @@ use react_compiler_test_support::transform::TransformResult;
 use swc_ecma_transforms_base::fixer::fixer;
 use swc_react_compiler::options::PluginOptions;
 
-react_compiler_test_support::transform_tests!(transform_source, reattach_inner_comments = true);
+react_compiler_test_support::transform_tests!(
+    transform_source,
+    run_lint_messages,
+    reattach_inner_comments = true
+);
 
 fn transform_source(text: &str, ty: SourceType, options: PluginOptions) -> TransformResult {
     common::resolved(text, ty, |mut program, file, unresolved, top, comments| {
@@ -86,4 +90,17 @@ fn local_reexport_keeps_its_import_binding() {
         };
         assert_eq!(local.to_id(), import);
     });
+}
+
+fn run_lint_messages(text: &str, options: PluginOptions) -> Vec<String> {
+    common::resolved(
+        text,
+        SourceType::tsx().with_module(true),
+        |program, file, unresolved, top, comments| {
+            let result =
+                swc_react_compiler::lint(&program, file, unresolved, top, options, Some(comments))
+                    .unwrap();
+            result.diagnostics.iter().map(|d| d.diagnostic.message.to_string()).collect()
+        },
+    )
 }

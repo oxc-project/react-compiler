@@ -36,7 +36,11 @@ fn compile_source<'a>(
     (program, TransformResult { code, changed, diagnostics, fatal })
 }
 
-react_compiler_test_support::transform_tests!(transform_source, reattach_inner_comments = false);
+react_compiler_test_support::transform_tests!(
+    transform_source,
+    run_lint_messages,
+    reattach_inner_comments = false
+);
 
 fn transform_source(text: &str, ty: SourceType, options: PluginOptions) -> TransformResult {
     compile_source(text, ty, &Allocator::default(), options).1
@@ -79,4 +83,13 @@ fn local_reexport_keeps_its_import_binding() {
         scoping.get_resolved_references(foo).next().is_some(),
         "the local re-export must reference the `Foo` import binding",
     );
+}
+
+fn run_lint_messages(source: &str, options: PluginOptions) -> Vec<String> {
+    let allocator = Allocator::default();
+    let parsed = Source::from_str(source, SourceType::tsx().with_module(true), &allocator).parse();
+    assert!(parsed.diagnostics.is_empty(), "parse failed: {:?}", parsed.diagnostics);
+    let semantic = SemanticBuilder::new().with_build_nodes(true).build(&parsed.program).semantic;
+    let res = oxc_react_compiler::lint(&parsed.program, &semantic, &allocator, options);
+    res.diagnostics.iter().map(|d| d.diagnostic.message.to_string()).collect()
 }

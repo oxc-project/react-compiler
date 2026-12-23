@@ -18,6 +18,6 @@ pub fn convert_binding_kind(kind: &crate::scope::BindingKind) -> BindingKind {
 }
 
 pub use hir_builder::{
-    create_temporary_place, mark_instruction_ids, mark_predecessors, remove_unreachable_targets,
-    reorder_blocks,
+    cleanup_unreachable_terminals, create_temporary_place, mark_instruction_ids, mark_predecessors,
+    reverse_postorder_blocks_in_place,
 };

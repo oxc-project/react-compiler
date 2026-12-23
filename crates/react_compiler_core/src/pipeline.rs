@@ -15,7 +15,6 @@ use crate::react_compiler_hir::environment_config::ExhaustiveEffectDepsMode;
 use crate::react_compiler_hir::{
     HirFunction, InstructionValue, ReactFunctionType, assert_consistent_identifiers,
     assert_terminal_preds_exist, assert_terminal_successors_exist, assert_valid_block_nesting,
-    is_use_effect_hook_type, is_use_insertion_effect_hook_type, is_use_layout_effect_hook_type,
 };
 use crate::react_compiler_inference::align_method_call_scopes;
 use crate::react_compiler_inference::align_object_method_scopes;
@@ -65,7 +64,6 @@ use crate::react_compiler_ssa::enter_ssa;
 use crate::react_compiler_ssa::rewrite_instruction_kinds_based_on_reassignment;
 use crate::react_compiler_typeinference::infer_types;
 use crate::react_compiler_validation::validate_context_variable_lvalues;
-use crate::react_compiler_validation::validate_exhaustive_dependencies;
 use crate::react_compiler_validation::validate_hooks_usage;
 use crate::react_compiler_validation::validate_locals_not_reassigned_after_render;
 use crate::react_compiler_validation::validate_no_capitalized_calls;
@@ -79,6 +77,10 @@ use crate::react_compiler_validation::validate_no_set_state_in_render;
 use crate::react_compiler_validation::validate_preserved_manual_memoization;
 use crate::react_compiler_validation::validate_static_components;
 use crate::react_compiler_validation::validate_use_memo;
+use crate::react_compiler_validation::{
+    validate_exhaustive_dependencies,
+    validate_exhaustive_dependencies::validate_exhaustive_effect_dependencies_for_lint,
+};
 
 use crate::options::PluginOptions;
 use crate::react_compiler_hir::{IdentifierId, ReactiveFunction};
@@ -144,14 +146,18 @@ pub fn run<'a, const EMIT: bool, T>(
 
     merge_consecutive_blocks(&mut hir, &mut env.functions, env.allocator)?;
 
-    assert_consistent_identifiers(&hir, &env.identifiers)?;
-    assert_terminal_successors_exist(&hir)?;
+    if cfg!(debug_assertions) {
+        assert_consistent_identifiers(&hir, &env.identifiers)?;
+        assert_terminal_successors_exist(&hir)?;
+    }
 
     enter_ssa(&mut hir, env)?;
 
     eliminate_redundant_phi(&mut hir, env);
 
-    assert_consistent_identifiers(&hir, &env.identifiers)?;
+    if cfg!(debug_assertions) {
+        assert_consistent_identifiers(&hir, &env.identifiers)?;
+    }
 
     constant_propagation(&mut hir, env)?;
 
@@ -241,18 +247,15 @@ pub fn run<'a, const EMIT: bool, T>(
     if !EMIT
         && env.output_mode == OutputMode::Lint
         && context.options().lint_skip_reactive_scope_passes
-        && !hir_has_start_memoize(&hir)
+        && !has_start_memoize(&hir)
     {
         if env.enable_validations() {
             if env.config.validate_static_components {
                 let errors = validate_static_components(&hir, &env.functions);
                 log_errors_as_events(&errors, context);
             }
-            if env.config.validate_exhaustive_effect_dependencies != ExhaustiveEffectDepsMode::Off
-                && calls_effect_hook(&hir, env)
-            {
-                infer_reactive_places(&mut hir, env)?;
-                validate_exhaustive_dependencies(&mut hir, env)?;
+            if env.config.validate_exhaustive_effect_dependencies != ExhaustiveEffectDepsMode::Off {
+                validate_exhaustive_effect_dependencies_for_lint(&mut hir, env)?;
             }
         }
         return finish_lint_fn(env);
@@ -302,30 +305,48 @@ pub fn run<'a, const EMIT: bool, T>(
         outline_functions(&mut hir, env, scope, &fbt_operands, context.options())?;
     }
 
-    align_method_call_scopes(&mut hir, env);
+    let has_scopes = !env.scopes.is_empty();
+    if has_scopes {
+        align_method_call_scopes(&mut hir, env);
+    }
 
     align_object_method_scopes(&mut hir, env);
 
     prune_unused_labels_hir(&mut hir);
 
-    align_reactive_scopes_to_block_scopes_hir(&mut hir, env);
+    if has_scopes && hir.body.blocks.len() > 1 {
+        align_reactive_scopes_to_block_scopes_hir(&mut hir, env);
+    }
 
-    merge_overlapping_reactive_scopes_hir(&mut hir, env);
+    if env.scopes.len() > 1 {
+        merge_overlapping_reactive_scopes_hir(&mut hir, env);
+    }
 
-    assert_valid_block_nesting(&hir, env)?;
+    if cfg!(debug_assertions) {
+        assert_valid_block_nesting(&hir, env)?;
+    }
 
-    build_reactive_scope_terminals_hir(&mut hir, env)?;
+    if has_scopes {
+        build_reactive_scope_terminals_hir(&mut hir, env)?;
+    }
 
-    assert_valid_block_nesting(&hir, env)?;
+    if cfg!(debug_assertions) {
+        assert_valid_block_nesting(&hir, env)?;
+    }
 
-    flatten_reactive_loops_hir(&mut hir);
+    if has_scopes {
+        flatten_reactive_loops_hir(&mut hir);
+        flatten_scopes_with_hooks_or_use_hir(&mut hir, env)?;
+    }
 
-    flatten_scopes_with_hooks_or_use_hir(&mut hir, env)?;
+    if cfg!(debug_assertions) {
+        assert_terminal_successors_exist(&hir)?;
+        assert_terminal_preds_exist(&hir)?;
+    }
 
-    assert_terminal_successors_exist(&hir)?;
-    assert_terminal_preds_exist(&hir)?;
-
-    propagate_scope_dependencies_hir(&mut hir, env);
+    if has_scopes {
+        propagate_scope_dependencies_hir(&mut hir, env);
+    }
 
     let mut reactive_fn = build_reactive_function(&hir, env)?;
 
@@ -333,33 +354,38 @@ pub fn run<'a, const EMIT: bool, T>(
 
     prune_unused_labels(&mut reactive_fn, env)?;
 
-    assert_scope_instructions_within_scopes(&reactive_fn, env)?;
+    if cfg!(debug_assertions) {
+        assert_scope_instructions_within_scopes(&reactive_fn, env)?;
+    }
 
-    prune_non_escaping_scopes(&mut reactive_fn, env)?;
-
-    prune_non_reactive_dependencies(&mut reactive_fn, env);
-
-    prune_unused_scopes(&mut reactive_fn, env)?;
-
-    merge_reactive_scopes_that_invalidate_together(&mut reactive_fn, env)?;
-
-    prune_always_invalidating_scopes(&mut reactive_fn, env)?;
-
-    propagate_early_returns(&mut reactive_fn, env);
+    if has_scopes {
+        prune_non_escaping_scopes(&mut reactive_fn, env)?;
+        prune_non_reactive_dependencies(&mut reactive_fn, env);
+        prune_unused_scopes(&mut reactive_fn, env)?;
+        if env.scopes.len() > 1 {
+            merge_reactive_scopes_that_invalidate_together(&mut reactive_fn, env)?;
+        }
+        prune_always_invalidating_scopes(&mut reactive_fn, env)?;
+        propagate_early_returns(&mut reactive_fn, env);
+    }
 
     prune_unused_lvalues(&mut reactive_fn, env);
 
     promote_used_temporaries(&mut reactive_fn, env);
 
-    extract_scope_declarations_from_destructuring(&mut reactive_fn, env)?;
+    if has_scopes {
+        extract_scope_declarations_from_destructuring(&mut reactive_fn, env)?;
+    }
 
     stabilize_block_ids(&mut reactive_fn, env);
 
     let unique_identifiers = rename_variables(&mut reactive_fn, env);
 
-    for name in &unique_identifiers {
-        if !env.has_uid_known_name(name.as_str()) {
-            context.add_new_reference(name.as_str());
+    if EMIT {
+        for name in &unique_identifiers {
+            if !env.has_uid_known_name(name.as_str()) {
+                context.add_new_reference(name.as_str());
+            }
         }
     }
 
@@ -397,27 +423,10 @@ fn log_errors_as_events(errors: &Diagnostics, context: &mut impl PipelineContext
     context.diagnostics().extend(errors.iter().cloned());
 }
 
-fn hir_has_start_memoize(hir: &HirFunction<'_>) -> bool {
+fn has_start_memoize(hir: &HirFunction<'_>) -> bool {
     hir.instructions
         .iter()
         .any(|instruction| matches!(instruction.value, InstructionValue::StartMemoize { .. }))
-}
-
-/// Whether `hir` calls an effect hook, by type — the calls
-/// [`validate_exhaustive_dependencies`] checks. Nested functions are not
-/// scanned because the validator does not check effect calls inside them.
-fn calls_effect_hook(hir: &HirFunction<'_>, env: &Environment<'_>) -> bool {
-    hir.instructions.iter().any(|instruction| {
-        let callee = match &instruction.value {
-            InstructionValue::CallExpression { callee, .. } => callee,
-            InstructionValue::MethodCall { property, .. } => property,
-            _ => return false,
-        };
-        let ty = &env.types[env.identifiers[callee.identifier].type_];
-        is_use_effect_hook_type(ty)
-            || is_use_layout_effect_hook_type(ty)
-            || is_use_insertion_effect_hook_type(ty)
-    })
 }
 
 fn finish_lint_fn<'a, T>(env: &mut Environment<'a>) -> Result<FunctionResult<T>, Diagnostics> {

@@ -1,6 +1,6 @@
 [package]
 name = "react_compiler_core"
-version = "0.163.0"
+version = "0.164.0"
 publish = true
 authors.workspace = true
 categories.workspace = true
