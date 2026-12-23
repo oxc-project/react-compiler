@@ -2,11 +2,12 @@
 
 A Rust port of the [React Compiler](https://github.com/react/react/tree/main/compiler) built on the [Oxc](https://github.com/oxc-project/oxc) AST.
 
-| Path                         | What                                                                       |
-| ---------------------------- | -------------------------------------------------------------------------- |
-| `crates/oxc_react_compiler/` | The compiler crate (`compile` and `lint`) and its fixture/snapshot corpus. |
-| `tasks/sprout/`              | Runtime conformance: runs fixtures before and after compilation.           |
-| `napi/transform-react/`      | The `oxc-transform-react` npm package.                                     |
+| Path                                                                             | What                                                                       |
+| -------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `crates/oxc_react_compiler/`                                                     | The compiler crate (`compile` and `lint`) and its fixture/snapshot corpus. |
+| `tasks/sprout/`                                                                  | Runtime conformance: runs fixtures before and after compilation.           |
+| `napi/transform-react/`                                                          | The `oxc-transform-react` npm package.                                     |
+| [packages/babel-plugin-react-compiler/](./packages/babel-plugin-react-compiler/) | Experimental Babel adapter for the Node binding.                           |
 
 ## Development
 

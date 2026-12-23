@@ -1,5 +1,6 @@
 packages:
   - napi/*
+  - packages/*
   - tasks/sprout
 
 catalog:

@@ -39,6 +39,7 @@ sprout *args:
 napi:
   pnpm --filter oxc-transform-react build-test
   pnpm --filter oxc-transform-react test
+  pnpm --filter babel-plugin-react-compiler test
 
 # Import oxc commits that touched crates/oxc_react_compiler (default: up to oxc main).
 sync-from-oxc *rev:

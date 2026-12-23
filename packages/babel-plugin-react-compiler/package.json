@@ -1,0 +1,35 @@
+{
+  "name": "babel-plugin-react-compiler",
+  "version": "2.0.0-beta.0",
+  "description": "Experimental Babel adapter for the Oxc React Compiler",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/react/compiler.git",
+    "directory": "packages/babel-plugin-react-compiler"
+  },
+  "files": [
+    "index.cjs"
+  ],
+  "main": "index.cjs",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@jridgewell/remapping": "^2.3.5",
+    "convert-source-map": "^2.0.0",
+    "oxc-transform-react": "workspace:*"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.28.0",
+    "@babel/preset-react": "^7.28.0",
+    "@jridgewell/trace-mapping": "^0.3.31",
+    "babel8": "npm:@babel/core@^8.1.5"
+  },
+  "peerDependencies": {
+    "@babel/core": "^7.24.0 || ^8.0.0"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}

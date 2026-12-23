@@ -49,6 +49,7 @@ jobs:
       - uses: oxc-project/setup-node@f46a72f95efdc55273fcd042d61c84e723b2892c # v1.4.1
       - run: pnpm --filter oxc-transform-react build-test
       - run: pnpm --filter oxc-transform-react test
+      - run: pnpm --filter babel-plugin-react-compiler test
       - run: git diff --exit-code # Must commit everything
 
   lint:
