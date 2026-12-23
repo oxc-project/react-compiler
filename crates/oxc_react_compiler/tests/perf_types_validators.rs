@@ -205,3 +205,42 @@ fn perf_deep_ternary_linear_type_inference_scaling() {
         tern_120.heap_bytes,
     );
 }
+
+/// Component with `count` variables that closures capture and branches assign, and one
+/// callback that reassigns a variable, so that `validate_locals_not_reassigned_after_render`
+/// has to follow all of them through every block.
+fn gen_captured_bindings(count: usize) -> String {
+    let mut s = String::from(
+        "export function Bindings(props: any) {\n  let total = 0;\n  props.items.forEach(() => { total += 1; });\n",
+    );
+    for i in 0..count {
+        let _ = writeln!(s, "  let c{i} = props.a{i};\n  const f{i} = () => c{i};");
+        let _ = writeln!(s, "  if (props.b{i}) {{ c{i} = props.d{i}; }}");
+    }
+    s.push_str("  return <div data-total={total}>");
+    for i in 0..count {
+        let _ = write!(s, "<button onClick={{f{i}}} />");
+    }
+    s.push_str("</div>;\n}\n");
+    s
+}
+
+#[test]
+fn perf_reassignment_validation_state_scaling() {
+    let _lock = SERIAL_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let st = SourceType::tsx().with_module(true);
+
+    let small = measure_compile(&gen_captured_bindings(50), st, PluginOptions::default());
+    let large = measure_compile(&gen_captured_bindings(200), st, PluginOptions::default());
+    let ops_ratio = ratio(large.heap_ops, small.heap_ops);
+    let bytes_ratio = ratio(large.heap_bytes, small.heap_bytes);
+
+    assert!(
+        ops_ratio < 5.0 && bytes_ratio < 5.0,
+        "reassignment validation 50 -> 200 captured bindings (4x) scaling exceeded bound: {ops_ratio:.2}x heap ops ({} -> {}), {bytes_ratio:.2}x heap bytes ({} -> {}); expected < 5.0x for both",
+        small.heap_ops,
+        large.heap_ops,
+        small.heap_bytes,
+        large.heap_bytes,
+    );
+}
