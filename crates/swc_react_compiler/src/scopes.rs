@@ -72,8 +72,7 @@ impl<'a> SwcScopes<'a> {
             // A repeated function declaration and a function-scoped var
             // redeclaration reuse the first symbol in the same scope.
             let prior = &self.symbols[index];
-            if scope != ROOT
-                && prior.scope == scope
+            if prior.scope == scope
                 && matches!(
                     (prior.kind, kind),
                     (BindingKind::Hoisted, BindingKind::Hoisted)
@@ -177,8 +176,11 @@ impl<'a> SwcScopes<'a> {
     }
 
     pub fn import(&mut self, decl: &'a swc::ImportDecl) -> Result<(), &'static str> {
+        if decl.type_only {
+            return Ok(());
+        }
         let source = decl.src.value.as_str().ok_or("non-UTF8 import")?;
-        for spec in &decl.specifiers {
+        for spec in decl.specifiers.iter().filter(|s| !s.is_type_only()) {
             let binding = self.bind(spec.local(), ROOT, BindingKind::Module)?;
             self.symbols[binding.index()].import = Some((source, spec));
         }

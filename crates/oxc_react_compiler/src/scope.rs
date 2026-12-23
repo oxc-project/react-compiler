@@ -496,7 +496,9 @@ impl<'s> ScopeResolver<'s> {
                     imported: None,
                 })
             }
-            AstKind::ImportSpecifier(spec) => {
+            // TypeScript can merge a type-only import with a value declaration.
+            // Only a runtime import supplies the value's module provenance.
+            AstKind::ImportSpecifier(spec) if spec.import_kind.is_value() => {
                 let import_decl = self.find_import_declaration(decl_node.id())?;
                 let imported_name = spec.imported.name().as_str();
                 Some(ImportBindingData {
@@ -523,7 +525,7 @@ impl<'s> ScopeResolver<'s> {
                 return None;
             }
             if let AstKind::ImportDeclaration(decl) = self.nodes.get_node(parent_id).kind() {
-                return Some(decl);
+                return decl.import_kind.is_value().then_some(decl);
             }
             current_id = parent_id;
         }

@@ -73,23 +73,26 @@ impl PipelineContext for Context {
     fn add_new_reference(&mut self, _: &str) {}
 }
 
-fn directive(stmt: &js::Stmt) -> Option<&str> {
+fn directive(stmt: &js::Stmt) -> Option<&js::Str> {
     if let js::Stmt::Expr(e) = stmt
         && let js::Expr::Lit(js::Lit::Str(s)) = &*e.expr
     {
-        return s.value.as_str();
+        return Some(s);
     }
     None
 }
 
 fn directives<'a>(
-    iter: impl Iterator<Item = Option<&'a str>>,
+    iter: impl Iterator<Item = Option<&'a js::Str>>,
     options: &PluginOptions,
 ) -> (usize, bool) {
     let mut prefix = 0;
     let mut disabled = false;
-    for text in iter.map_while(|s| s) {
+    for literal in iter.map_while(|s| s) {
+        // A lone surrogate cannot match a UTF-8 directive, but its string
+        // literal still belongs to the prologue and counts for insertion.
         prefix += 1;
+        let Some(text) = literal.value.as_str() else { continue };
         disabled |= find_directive_disabling_memoization(
             std::iter::once(text),
             options.custom_opt_out_directives.as_deref(),
