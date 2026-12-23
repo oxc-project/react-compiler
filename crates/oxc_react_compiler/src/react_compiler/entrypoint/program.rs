@@ -25,7 +25,8 @@ use oxc_str::Ident;
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
 use react_compiler_core::{
     program::{
-        Candidate, Compiled, FunctionPolicy, has_opt_in, is_component_name, select_function,
+        BodyInfo, Callee, Compiled, FunctionPolicy, has_opt_in, is_component_name, select_function,
+        valid_component_params,
     },
     suppression::Suppressions,
 };
@@ -71,25 +72,19 @@ struct CompileSource<'b, 'a> {
     body_directives: &'b [Directive<'a>],
 }
 
-/// Check if an expression is a hook call (identifier with hook name, or
-/// member expression `PascalCase.useHook`).
-fn expr_is_hook(expr: &Expression) -> bool {
+fn static_callee<'a>(expr: &Expression<'a>) -> Option<Callee<'a>> {
     match expr {
-        Expression::Identifier(id) => is_hook_name(&id.name),
+        Expression::Identifier(id) => Some(Callee { object: None, name: id.name.as_str() }),
         Expression::StaticMemberExpression(member) => {
-            // Property must be a hook name
-            if !is_hook_name(&member.property.name) {
-                return false;
-            }
-            // Object must be a PascalCase identifier
-            if let Expression::Identifier(obj) = &member.object {
-                is_component_name(&obj.name)
-            } else {
-                false
-            }
+            let Expression::Identifier(obj) = &member.object else { return None };
+            Some(Callee { object: Some(obj.name.as_str()), name: member.property.name.as_str() })
         }
-        _ => false,
+        _ => None,
     }
+}
+
+fn expr_is_hook(expr: &Expression) -> bool {
+    static_callee(expr).is_some_and(Callee::is_hook)
 }
 
 /// Whether an expression's sub-tree contains any optional chaining link. Mirrors
@@ -657,36 +652,17 @@ fn is_valid_props_annotation(type_annotation: Option<&TSTypeAnnotation>) -> bool
 /// the flat params list; in oxc the rest lives in `params.rest`. So the logical
 /// param count is `items.len() + rest.is_some()`.
 fn is_valid_component_params(params: &FormalParameters) -> bool {
-    let logical_len = params.parameters_count();
-    if logical_len == 0 {
-        return true;
-    }
-    if logical_len > 2 {
-        return false;
-    }
-    // First param cannot be a rest element. If there are no `items`, the only param
-    // is the rest -> invalid.
-    let Some(first) = params.items.first() else {
-        return false;
-    };
-    // Check type annotation on first param.
-    if !is_valid_props_annotation(first.type_annotation.as_deref()) {
-        return false;
-    }
-    if logical_len == 1 {
-        return true;
-    }
-    // Second param: either a second `item` or the rest. The rest is not an
-    // identifier, so it never looks like a ref.
-    match params.items.get(1) {
-        Some(second) => match &second.pattern {
-            BindingPattern::BindingIdentifier(id) => {
-                id.name.contains("ref") || id.name.contains("Ref")
-            }
-            _ => false,
-        },
-        None => false,
-    }
+    valid_component_params(
+        params.parameters_count(),
+        params
+            .items
+            .first()
+            .is_some_and(|p| is_valid_props_annotation(p.type_annotation.as_deref())),
+        params.items.get(1).and_then(|p| match &p.pattern {
+            BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
+            _ => None,
+        }),
+    )
 }
 
 // -----------------------------------------------------------------------
@@ -702,25 +678,7 @@ enum FnBody<'a> {
 /// Extract the callee name from a CallExpression if it's a React API call
 /// (forwardRef, memo, React.forwardRef, React.memo).
 pub fn react_wrapper_callee_name<'ast>(callee: &Expression<'ast>) -> Option<&'ast str> {
-    match callee {
-        Expression::Identifier(id) => {
-            if id.name == "forwardRef" || id.name == "memo" {
-                Some(id.name.as_str())
-            } else {
-                None
-            }
-        }
-        Expression::StaticMemberExpression(member) => {
-            if let Expression::Identifier(obj) = &member.object
-                && obj.name == "React"
-                && (member.property.name == "forwardRef" || member.property.name == "memo")
-            {
-                return Some(member.property.name.as_str());
-            }
-            None
-        }
-        _ => None,
-    }
+    static_callee(callee).and_then(Callee::wrapper_name)
 }
 
 // -----------------------------------------------------------------------
@@ -1646,11 +1604,14 @@ fn discover_candidate_scopes(
             opts.compilation_mode,
             has_opt_in,
             name,
-            matches!(parent_callee, Some("memo" | "forwardRef")),
-            |candidate| {
-                (candidate != Candidate::Component || is_valid_component_params(params))
-                    && hook_checker.calls_hooks_or_creates_jsx(params, &body, fn_span)
-                    && (candidate != Candidate::Component || !returns_non_node_fn(&body))
+            parent_callee.is_some(),
+            || is_valid_component_params(params),
+            |check_returns| {
+                let react = hook_checker.calls_hooks_or_creates_jsx(params, &body, fn_span);
+                BodyInfo {
+                    calls_hooks_or_creates_jsx: react,
+                    returns_non_node: react && check_returns && returns_non_node_fn(&body),
+                }
             },
         );
         let Some(fn_type) = fn_type else {

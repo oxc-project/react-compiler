@@ -289,6 +289,10 @@ fn compile_selected(
             )
         }
     };
+    super::imports::Runtime::validate(&options)?;
+    if select.is_none() && !super::is_required(program, base.0, &options) {
+        return Ok(CompileReport::default());
+    }
     let top = SyntaxContext::empty().apply_mark(top_level_mark);
     let unresolved = SyntaxContext::empty().apply_mark(unresolved_mark);
     let mut names = Names::default();
@@ -299,7 +303,7 @@ fn compile_selected(
     }
     let mut imports = super::imports::Imports::default();
     let features =
-        super::imports::Runtime::prepare(&options, &mut names, &mut imports, source, &file.name)?;
+        super::imports::Runtime::prepare(&options, &mut names, &mut imports, source, &file.name);
     let mut runtime = String::from("_c");
     let mut suffix = 2;
     while names.has_symbol_name(&runtime) {

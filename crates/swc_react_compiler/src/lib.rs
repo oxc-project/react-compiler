@@ -41,6 +41,7 @@ use swc_ecma_visit::{Visit, VisitWith};
 
 use functions::Root;
 use scopes::{ROOT, SwcScopes};
+use std::ops::ControlFlow;
 
 // The resolver's syntax contexts already distinguish shadowed names.
 // Index runtime bindings outside the selected functions before lowering any
@@ -59,6 +60,29 @@ struct OuterBindings<'s, 'a> {
 }
 
 impl OuterBindings<'_, '_> {
+    fn enclosing(&mut self, root: Root<'_>) {
+        let function = match root {
+            Root::Arrow(a) => {
+                for pat in &a.params {
+                    self.pattern(pat, BindingKind::Param);
+                }
+                a.body.visit_with(self);
+                return;
+            }
+            Root::Expression(f) => {
+                if let Some(id) = &f.ident {
+                    self.bind(id, BindingKind::Local);
+                }
+                &f.function
+            }
+            Root::Declaration(f, _) => f,
+        };
+        for p in &function.params {
+            self.pattern(&p.pat, BindingKind::Param);
+        }
+        function.body.visit_with(self);
+    }
+
     fn bind(&mut self, id: &swc::Ident, kind: BindingKind) {
         if matches!(self.region, Region::Function)
             || (matches!(self.region, Region::Block) && kind != BindingKind::Var)
@@ -155,18 +179,24 @@ struct Settings<'a> {
     template: &'a CompiledEnvironmentTemplate<'a>,
 }
 
-struct ModuleRoots<'a, F, S> {
-    scopes: SwcScopes<'a>,
-    base: u32,
-    visit: F,
-    select: S,
-    settings: Settings<'a>,
+enum RootEvent {
+    Enclosing,
+    Selected(u32, ReactFunctionType),
 }
 
-impl<
-    F: for<'a> FnMut(u32, Root<'_>, &mut SwcScopes<'_>, Context<'a>, LowerInnerResult<'a>),
-    S: FnMut(u32) -> bool,
-> ModuleRoots<'_, F, S>
+// Reuse the same visitor for SWC's fast check and for lowering. The probe
+// stops at the first selected root and needs no binding or capture tables.
+struct ModuleRoots<'a, F, S> {
+    base: u32,
+    mode: Option<CompilationMode>,
+    dynamic: Option<&'a options::DynamicGatingConfig>,
+    done: bool,
+    visit: F,
+    select: S,
+}
+
+impl<F: FnMut(Root<'_>, RootEvent) -> ControlFlow<()>, S: FnMut(u32) -> bool>
+    ModuleRoots<'_, F, S>
 {
     fn direct(&mut self, init: &swc::Expr, name: Option<&str>, wrapper: bool) -> bool {
         let init = if wrapper { typescript::unwrap_expression(init) } else { init.unwrap_parens() };
@@ -181,60 +211,46 @@ impl<
         self.candidate(root, None, false);
     }
     fn nested(&mut self, root: Root<'_>) {
-        let mut bindings =
-            OuterBindings { scopes: &mut self.scopes, region: Region::Function, error: None };
+        if self.done {
+            return;
+        }
+        if (self.visit)(root, RootEvent::Enclosing).is_break() {
+            self.done = true;
+            return;
+        }
         match root {
-            Root::Arrow(a) => {
-                for pat in &a.params {
-                    bindings.pattern(pat, BindingKind::Param);
-                }
-                a.body.visit_with(&mut bindings);
-                a.visit_children_with(self);
-            }
-            Root::Expression(f) => {
-                if let Some(id) = &f.ident {
-                    bindings.bind(id, BindingKind::Local);
-                }
-                self.nested_function(&f.function);
-            }
-            Root::Declaration(f, _) => self.nested_function(f),
+            Root::Arrow(a) => a.visit_children_with(self),
+            Root::Expression(f) => f.function.visit_children_with(self),
+            Root::Declaration(f, _) => f.visit_children_with(self),
         }
     }
 
     fn method(&mut self, key: &swc::PropName, f: &swc::Function) {
-        if self.settings.mode.is_some_and(|m| m != CompilationMode::All) {
+        if self.mode.is_some_and(|m| m != CompilationMode::All) {
             key.visit_with(self);
-            self.nested_function(f);
+            self.nested(Root::Declaration(f, None));
         }
-    }
-    fn nested_function(&mut self, f: &swc::Function) {
-        let mut bindings =
-            OuterBindings { scopes: &mut self.scopes, region: Region::Function, error: None };
-        for p in &f.params {
-            bindings.pattern(&p.pat, BindingKind::Param);
-        }
-        f.body.visit_with(&mut bindings);
-        f.visit_children_with(self);
     }
     fn candidate(&mut self, root: Root<'_>, name: Option<&str>, wrapper: bool) {
+        if self.done {
+            return;
+        }
         let offset = syntax::span(&root.span(), self.base).start;
         if !(self.select)(offset) {
             return;
         }
-        let kind = if let Some(mode) = self.settings.mode {
+        let kind = if let Some(mode) = self.mode {
             let name = match root {
                 Root::Declaration(_, id) => id.map(|i| i.sym.as_ref()),
                 _ => name,
             };
             let Some(kind) = react_compiler_core::program::select_function(
                 mode,
-                react_compiler_core::program::has_opt_in(
-                    self.settings.dynamic.as_ref(),
-                    root.directives(self.base),
-                ),
+                react_compiler_core::program::has_opt_in(self.dynamic, root.directives(self.base)),
                 name,
                 wrapper,
-                |candidate| discovery::inspect_candidate(root, candidate),
+                || discovery::valid_params(root),
+                |_| discovery::inspect_candidate(root),
             ) else {
                 // An unselected function may still contain a component or hook.
                 self.nested(root);
@@ -244,35 +260,14 @@ impl<
         } else {
             ReactFunctionType::Component
         };
-        let (scopes, base) = (&mut self.scopes, self.base);
-        let allocator = Allocator::default();
-        let mut ctx = Context::from_template(&allocator, self.settings.template);
-        ctx.env.fn_type = kind;
-        ctx.env.output_mode = self.settings.output;
-        let hir = (|| {
-            scopes.index_captures(root, base, &mut ctx).map_err(frontend_invariant)?;
-            match root {
-                Root::Arrow(a) => ctx.lower(scopes, functions::arrow(scopes, a, base)),
-                Root::Declaration(f, id) => {
-                    ctx.lower(scopes, functions::regular(scopes, f, id, base)?)
-                }
-                Root::Expression(f) => ctx.lower(
-                    scopes,
-                    functions::regular(scopes, &f.function, f.ident.as_ref(), base)?,
-                ),
-            }
-        })();
-        (self.visit)(offset, root, scopes, ctx, hir);
-        scopes.clear_function();
+        self.done = (self.visit)(root, RootEvent::Selected(offset, kind)).is_break();
     }
 }
 
 // A top-level statement can contain a root in its condition, initializer
 // or body. Stop at each function, including callbacks and IIFEs.
-impl<
-    F: for<'a> FnMut(u32, Root<'_>, &mut SwcScopes<'_>, Context<'a>, LowerInnerResult<'a>),
-    S: FnMut(u32) -> bool,
-> Visit for ModuleRoots<'_, F, S>
+impl<F: FnMut(Root<'_>, RootEvent) -> ControlFlow<()>, S: FnMut(u32) -> bool> Visit
+    for ModuleRoots<'_, F, S>
 {
     fn visit_class(&mut self, _: &swc::Class) {}
     fn visit_ts_module_decl(&mut self, _: &swc::TsModuleDecl) {}
@@ -287,8 +282,24 @@ impl<
     }
     // All-functions mode follows OXC's program-scope restriction. The
     // explicit selector and the HIR runner keep their wider traversal.
+    fn visit_module_items(&mut self, items: &[swc::ModuleItem]) {
+        for item in items {
+            if self.done {
+                break;
+            }
+            item.visit_with(self);
+        }
+    }
+    fn visit_stmts(&mut self, stmts: &[swc::Stmt]) {
+        for stmt in stmts {
+            if self.done {
+                break;
+            }
+            stmt.visit_with(self);
+        }
+    }
     fn visit_stmt(&mut self, stmt: &swc::Stmt) {
-        if self.settings.mode == Some(CompilationMode::All)
+        if self.mode == Some(CompilationMode::All)
             && matches!(
                 stmt,
                 swc::Stmt::Block(_)
@@ -306,19 +317,19 @@ impl<
     }
     fn visit_assign_expr(&mut self, expr: &swc::AssignExpr) {
         // The all-mode discovery walk only checks the RHS for candidates.
-        if self.settings.mode.is_some() {
+        if self.mode.is_some() {
             expr.right.visit_with(self);
         } else {
             expr.visit_children_with(self);
         }
     }
     fn visit_assign_pat_prop(&mut self, prop: &swc::AssignPatProp) {
-        if self.settings.mode != Some(CompilationMode::All) {
+        if self.mode != Some(CompilationMode::All) {
             prop.visit_children_with(self);
         }
     }
     fn visit_var_declarator(&mut self, var: &swc::VarDeclarator) {
-        if self.settings.mode.is_none() {
+        if self.mode.is_none() {
             var.visit_children_with(self);
             return;
         }
@@ -334,7 +345,7 @@ impl<
         }
     }
     fn visit_call_expr(&mut self, call: &swc::CallExpr) {
-        if self.settings.mode.is_some() && discovery::wrapper(call) {
+        if self.mode.is_some() && discovery::wrapper(call) {
             for arg in &call.args {
                 if !self.direct(&arg.expr, None, true) {
                     arg.visit_with(self);
@@ -362,6 +373,24 @@ impl<
             self.root(Root::Declaration(&f.function, f.ident.as_ref()));
         }
     }
+}
+
+/// Like SWC's react_compiler::fast_check, inspect the host AST. A prior
+/// transform may have inserted hooks or JSX absent from the source text.
+fn is_required(program: &swc::Program, base: u32, options: &PluginOptions) -> bool {
+    let mut probe = ModuleRoots {
+        base,
+        mode: Some(options.compilation_mode),
+        dynamic: options.dynamic_gating.as_ref(),
+        done: false,
+        select: |_| true,
+        visit: |_: Root<'_>, event| match event {
+            RootEvent::Enclosing => ControlFlow::Continue(()),
+            RootEvent::Selected(..) => ControlFlow::Break(()),
+        },
+    };
+    program.visit_with(&mut probe);
+    probe.done
 }
 
 /// Visit each outer function root in a program after SWC's resolver has run.
@@ -398,7 +427,7 @@ fn lower_selected(
     source: &str,
     settings: Settings<'_>,
     select: impl FnMut(u32) -> bool,
-    visit: impl for<'a> FnMut(u32, Root<'_>, &mut SwcScopes<'_>, Context<'a>, LowerInnerResult<'a>),
+    mut visit: impl for<'a> FnMut(u32, Root<'_>, &mut SwcScopes<'_>, Context<'a>, LowerInnerResult<'a>),
 ) -> Result<(), OxcDiagnostic> {
     use swc::{ModuleDecl as M, ModuleItem};
     let mut scopes = SwcScopes::new(source);
@@ -421,6 +450,40 @@ fn lower_selected(
         return Err(OxcDiagnostic::error(error));
     }
 
-    program.visit_with(&mut ModuleRoots { scopes, base: base.0, select, visit, settings });
+    let base = base.0;
+    program.visit_with(&mut ModuleRoots {
+        base,
+        mode: settings.mode,
+        dynamic: settings.dynamic.as_ref(),
+        done: false,
+        select,
+        visit: |root: Root<'_>, event| {
+            let scopes = &mut scopes;
+            let RootEvent::Selected(offset, kind) = event else {
+                OuterBindings { scopes, region: Region::Function, error: None }.enclosing(root);
+                return ControlFlow::Continue(());
+            };
+            let allocator = Allocator::default();
+            let mut ctx = Context::from_template(&allocator, settings.template);
+            ctx.env.fn_type = kind;
+            ctx.env.output_mode = settings.output;
+            let hir = (|| {
+                scopes.index_captures(root, base, &mut ctx).map_err(frontend_invariant)?;
+                match root {
+                    Root::Arrow(a) => ctx.lower(scopes, functions::arrow(scopes, a, base)),
+                    Root::Declaration(f, id) => {
+                        ctx.lower(scopes, functions::regular(scopes, f, id, base)?)
+                    }
+                    Root::Expression(f) => ctx.lower(
+                        scopes,
+                        functions::regular(scopes, &f.function, f.ident.as_ref(), base)?,
+                    ),
+                }
+            })();
+            visit(offset, root, scopes, ctx, hir);
+            scopes.clear_function();
+            ControlFlow::Continue(())
+        },
+    });
     Ok(())
 }

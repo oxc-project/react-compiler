@@ -98,3 +98,32 @@ fn emitted_constants() {
         },
     );
 }
+
+#[test]
+fn discover_hook_introduced_after_parsing() {
+    struct InsertHook;
+    impl VisitMut for InsertHook {
+        fn visit_mut_ident(&mut self, id: &mut js::Ident) {
+            if id.sym == "getValue" {
+                id.sym = "useValue".into();
+            }
+        }
+    }
+    common::resolved(
+        include_str!("codegen/host-hook.js"),
+        oxc_span::SourceType::mjs(),
+        |mut program, file, unresolved, top, comments| {
+            program.visit_mut_with(&mut InsertHook);
+            let result = compile(
+                &mut program,
+                file,
+                unresolved,
+                top,
+                PluginOptions::default(),
+                Some(comments),
+            )
+            .unwrap();
+            assert_eq!(result.compiled, 1, "{:?}", result.diagnostics);
+        },
+    );
+}

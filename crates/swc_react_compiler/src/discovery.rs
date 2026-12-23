@@ -1,23 +1,30 @@
 //! Component and hook discovery for JavaScript and TypeScript. In particular, the second
 //! parameter of an ordinary function must not be treated as a forwarded ref.
 use super::functions::Root;
-use react_compiler_core::{
-    program::{Candidate, is_component_name},
-    react_compiler_hir::environment::is_hook_name,
-};
+use react_compiler_core::program::{BodyInfo, Callee, valid_component_params};
 use swc_ecma_ast as js;
 use swc_ecma_visit::{Visit, VisitWith};
 
-fn valid_params<'a>(mut params: impl ExactSizeIterator<Item = &'a js::Pat>) -> bool {
-    if params.len() > 2 || params.next().is_some_and(|p| !valid_props(p)) {
-        return false;
+pub fn valid_params(root: Root<'_>) -> bool {
+    match root {
+        Root::Arrow(a) => params(a.params.iter()),
+        Root::Expression(f) => params(f.function.params.iter().map(|p| &p.pat)),
+        Root::Declaration(f, _) => params(f.params.iter().map(|p| &p.pat)),
     }
-    let Some(second) = params.next() else { return true };
-    let pat = match second {
-        js::Pat::Assign(a) => &*a.left,
-        pat => pat,
-    };
-    matches!(pat, js::Pat::Ident(id) if id.sym.contains("ref") || id.sym.contains("Ref"))
+}
+
+fn params<'a>(mut params: impl ExactSizeIterator<Item = &'a js::Pat>) -> bool {
+    valid_component_params(
+        params.len(),
+        params.next().is_some_and(valid_props),
+        params.next().and_then(|p| {
+            let pat = match p {
+                js::Pat::Assign(a) => &*a.left,
+                pat => pat,
+            };
+            if let js::Pat::Ident(id) = pat { Some(id.sym.as_ref()) } else { None }
+        }),
+    )
 }
 
 fn valid_props(pat: &js::Pat) -> bool {
@@ -58,25 +65,21 @@ fn non_node(value: &js::Expr) -> bool {
     )
 }
 
-pub fn inspect_candidate(root: Root<'_>, candidate: Candidate) -> bool {
+pub fn inspect_candidate(root: Root<'_>) -> BodyInfo {
     let mut body = Body::default();
-    let valid = match root {
+    match root {
         Root::Arrow(a) => {
             a.visit_children_with(&mut body);
             if let js::ArrowFunctionBody::Expr(expr) = &*a.body {
                 body.non_node = non_node(expr);
             }
-            valid_params(a.params.iter())
         }
-        Root::Expression(js::FnExpr { function: f, .. }) => inspect(f, &mut body),
-        Root::Declaration(f, _) => inspect(f, &mut body),
-    };
-    body.react && (candidate != Candidate::Component || (valid && !body.non_node))
-}
-
-fn inspect(f: &js::Function, body: &mut Body) -> bool {
-    f.visit_children_with(body);
-    valid_params(f.params.iter().map(|p| &p.pat))
+        Root::Expression(f) => f.function.visit_children_with(&mut body),
+        Root::Declaration(f, _) => {
+            f.visit_children_with(&mut body);
+        }
+    }
+    BodyInfo { calls_hooks_or_creates_jsx: body.react, returns_non_node: body.non_node }
 }
 
 #[derive(Default)]
@@ -129,7 +132,7 @@ impl Visit for Body {
     }
     fn visit_call_expr(&mut self, call: &js::CallExpr) {
         if let js::Callee::Expr(expr) = &call.callee {
-            self.react |= callee(expr, is_hook_name, is_component_name);
+            self.react |= callee(expr).is_some_and(Callee::is_hook);
         }
         if !self.react {
             call.visit_children_with(self);
@@ -137,15 +140,19 @@ impl Visit for Body {
     }
 }
 
-fn callee(expr: &js::Expr, matches: impl Fn(&str) -> bool, object: impl Fn(&str) -> bool) -> bool {
+fn callee(expr: &js::Expr) -> Option<Callee<'_>> {
     match expr {
-        js::Expr::Ident(id) => matches(&id.sym),
-        js::Expr::Member(m) => matches!((&*m.obj, &m.prop),
-            (js::Expr::Ident(id), js::MemberProp::Ident(key)) if object(&id.sym) && matches(&key.sym)),
-        _ => false,
+        js::Expr::Ident(id) => Some(Callee { object: None, name: &id.sym }),
+        js::Expr::Member(m) => {
+            let (js::Expr::Ident(id), js::MemberProp::Ident(key)) = (&*m.obj, &m.prop) else {
+                return None;
+            };
+            Some(Callee { object: Some(&id.sym), name: &key.sym })
+        }
+        _ => None,
     }
 }
 
 pub fn wrapper(call: &js::CallExpr) -> bool {
-    matches!(&call.callee, js::Callee::Expr(expr) if callee(expr, |s| matches!(s, "forwardRef" | "memo"), |s| s=="React"))
+    matches!(&call.callee, js::Callee::Expr(expr) if callee(expr).and_then(Callee::wrapper_name).is_some())
 }

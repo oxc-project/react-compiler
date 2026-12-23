@@ -104,23 +104,31 @@ pub(super) struct Instrument {
 }
 
 impl Runtime {
+    pub fn validate(options: &PluginOptions) -> Result<(), OxcDiagnostic> {
+        if CompilerOutputMode::from_opts(options) == CompilerOutputMode::Client
+            && let Some(config) = &options.environment.enable_emit_instrument_forget
+            && config.gating.is_none()
+            && config.global_gating.is_none()
+        {
+            return Err(OxcDiagnostic::error(
+                "InstrumentationConfig requires at least one of gating or globalGating",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn prepare(
         options: &PluginOptions,
         names: &mut Names,
         imports: &mut Imports,
         source: &str,
         file: &FileName,
-    ) -> Result<Self, OxcDiagnostic> {
+    ) -> Self {
         let mut runtime = Self::default();
         let env = &options.environment;
         let mode = CompilerOutputMode::from_opts(options);
         if mode == CompilerOutputMode::Client {
             if let Some(config) = &env.enable_emit_instrument_forget {
-                if config.gating.is_none() && config.global_gating.is_none() {
-                    return Err(OxcDiagnostic::error(
-                        "InstrumentationConfig requires at least one of gating or globalGating",
-                    ));
-                }
                 let flag = config
                     .gating
                     .as_ref()
@@ -150,7 +158,7 @@ impl Runtime {
         {
             runtime.hash = Some(react_compiler_core::codegen::source_file_hash(source));
         }
-        Ok(runtime)
+        runtime
     }
 }
 

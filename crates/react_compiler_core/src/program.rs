@@ -43,43 +43,66 @@ pub fn has_opt_in<'a>(
         || dynamic.is_some_and(|config| matches!(dynamic_gate(directives, config), Ok(Some(_))))
 }
 
+/// The two statically named callee shapes recognized during discovery.
+#[derive(Clone, Copy)]
+pub struct Callee<'a> {
+    pub object: Option<&'a str>,
+    pub name: &'a str,
+}
+
+impl<'a> Callee<'a> {
+    #[inline]
+    pub fn is_hook(self) -> bool {
+        is_hook_name(self.name) && self.object.is_none_or(is_component_name)
+    }
+
+    #[inline]
+    pub fn wrapper_name(self) -> Option<&'a str> {
+        (matches!(self.object, None | Some("React")) && matches!(self.name, "memo" | "forwardRef"))
+            .then_some(self.name)
+    }
+}
+
+/// Include rest parameters in the count. A defaulted identifier still has a name.
+#[inline]
+pub fn valid_component_params(count: usize, valid_props: bool, second: Option<&str>) -> bool {
+    match count {
+        0 => true,
+        1 => valid_props,
+        2 => valid_props && second.is_some_and(|s| s.contains("ref") || s.contains("Ref")),
+        _ => false,
+    }
+}
+
+pub struct BodyInfo {
+    pub calls_hooks_or_creates_jsx: bool,
+    pub returns_non_node: bool,
+}
+
 /// Both parsers support JS and TS functions, including callbacks to memo
 /// and forwardRef. Neither has Flow component or hook declarations.
-/// Only visit the body if the mode and name make it a candidate.
+/// Only inspect component parameters and returns for PascalCase candidates.
 #[inline]
 pub fn select_function(
     mode: CompilationMode,
     opted_in: bool,
     name: Option<&str>,
     wrapper: bool,
-    inspect: impl FnOnce(Candidate) -> bool,
+    valid_params: impl FnOnce() -> bool,
+    inspect: impl FnOnce(bool) -> BodyInfo,
 ) -> Option<ReactFunctionType> {
     if !opted_in && matches!(mode, CompilationMode::Annotation | CompilationMode::Syntax) {
         return None;
     }
-    let candidate = if name.is_some_and(is_component_name) {
-        Some(Candidate::Component)
-    } else if name.is_some_and(is_hook_name) {
-        Some(Candidate::Hook)
-    } else {
-        wrapper.then_some(Candidate::Wrapper)
-    };
-    if let Some(kind) = candidate
-        && inspect(kind)
-    {
-        return Some(match kind {
-            Candidate::Hook => ReactFunctionType::Hook,
-            Candidate::Component | Candidate::Wrapper => ReactFunctionType::Component,
-        });
+    let component = name.is_some_and(is_component_name);
+    let hook = !component && name.is_some_and(is_hook_name);
+    if (component || hook || wrapper) && (!component || valid_params()) {
+        let body = inspect(component);
+        if body.calls_hooks_or_creates_jsx && (!component || !body.returns_non_node) {
+            return Some(if hook { ReactFunctionType::Hook } else { ReactFunctionType::Component });
+        }
     }
     (opted_in || mode == CompilationMode::All).then_some(ReactFunctionType::Other)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Candidate {
-    Component,
-    Hook,
-    Wrapper,
 }
 
 /// A successful rewrite may still be discarded. An opt-out also affects
