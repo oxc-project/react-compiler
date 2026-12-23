@@ -27,6 +27,7 @@ check:
 
 test:
   cargo test --workspace --all-features
+  cargo test --locked -p oxc_react_compiler -p frontend-poc perf_enter_ssa_cfg_many_sequential_blocks_fixture -- --ignored
   cargo run --locked -p frontend-poc --bin numbers
   cargo run --locked -p frontend-poc --bin configured
 
