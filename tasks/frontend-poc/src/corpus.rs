@@ -78,7 +78,8 @@ pub fn module_files(dir: &Path, ts: bool) -> Vec<std::path::PathBuf> {
                 files(&path, paths, ts);
             } else if matches!(
                 (ts, path.extension().and_then(|ext| ext.to_str())),
-                (false, Some("js" | "jsx" | "mjs")) | (true, Some("ts" | "tsx" | "mts" | "cts"))
+                (false, Some("js" | "jsx" | "mjs" | "cjs"))
+                    | (true, Some("ts" | "tsx" | "mts" | "cts"))
             ) {
                 paths.push(path);
             }

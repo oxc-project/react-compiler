@@ -17,9 +17,11 @@ Class bodies, standalone object methods and TypeScript namespaces are excluded
 from root discovery. Roots use a default component environment. Function-level
 bailouts are reported to the callback. Module indexing failures stop traversal.
 
-## Compiling a resolved ES module
+## Compiling a resolved program
 
-Use `compile` for JavaScript, JSX, TypeScript and TSX. Parse with SWC,
+Use `compile` for JavaScript, JSX, TypeScript and TSX. Programs parsed as
+scripts receive CommonJS `require` declarations after the directive prologue.
+ES modules receive imports. Parse with SWC,
 passing the same `SingleThreadedComments` store to the parser, compiler,
 fixer and printer. Use SWC's TypeScript resolver mode for TS and TSX.
 
@@ -103,7 +105,7 @@ for the printer and lookup checks.
 ## Explicit selection and all-functions shortcuts
 
 `compile_components` runs the shared compiler and builds SWC nodes directly.
-Use this on a freshly parsed, resolved ES module before other transforms.
+Use this on a freshly parsed, resolved program before other transforms.
 The caller supplies the file-relative start offsets of known components.
 Selection is explicit because adding a memo cache hook to a callback or an
 ordinary utility function would be unsafe.

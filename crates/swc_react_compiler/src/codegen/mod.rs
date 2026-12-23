@@ -28,11 +28,11 @@ fn id(name: &str, ctxt: SyntaxContext) -> js::Ident {
     js::Ident::new(name.into(), SP, ctxt)
 }
 
-fn reference(name: &str, ctxt: SyntaxContext) -> Box<Expr> {
+pub(super) fn reference(name: &str, ctxt: SyntaxContext) -> Box<Expr> {
     Box::new(Expr::Ident(id(name, ctxt)))
 }
 
-fn string(value: &str) -> Box<Expr> {
+pub(super) fn string(value: &str) -> Box<Expr> {
     Box::new(Expr::Lit(js::Lit::Str(value.into())))
 }
 
@@ -44,7 +44,7 @@ fn binary(left: Box<Expr>, op: BinaryOp, right: Box<Expr>) -> Box<Expr> {
     Box::new(Expr::Bin(js::BinExpr { span: SP, left, op, right }))
 }
 
-fn call(callee: Box<Expr>, args: Vec<js::ExprOrSpread>) -> Box<Expr> {
+pub(super) fn call(callee: Box<Expr>, args: Vec<js::ExprOrSpread>) -> Box<Expr> {
     Box::new(Expr::Call(js::CallExpr {
         callee: js::Callee::Expr(callee),
         args,
@@ -80,7 +80,7 @@ fn statement(expr: Box<Expr>) -> Stmt {
     Stmt::Expr(js::ExprStmt { span: SP, expr })
 }
 
-fn variable(kind: VarDeclKind, name: Pat, init: Option<Box<Expr>>) -> Stmt {
+pub(super) fn variable(kind: VarDeclKind, name: Pat, init: Option<Box<Expr>>) -> Stmt {
     Stmt::Decl(js::Decl::Var(declaration(kind, name, init)))
 }
 

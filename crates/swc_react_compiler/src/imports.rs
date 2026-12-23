@@ -50,12 +50,15 @@ impl Imports {
 
     pub fn apply(
         mut self,
-        module: &mut js::Module,
+        program: &mut js::Program,
         prefix: usize,
         top: SyntaxContext,
+        unresolved: SyntaxContext,
         cache: Option<(&str, &str)>,
     ) {
-        if self.0.is_empty() {
+        if self.0.is_empty()
+            && let js::Program::Module(module) = program
+        {
             if let Some((src, name)) = cache {
                 insert(module, prefix, src, "c", name, top);
             }
@@ -68,8 +71,20 @@ impl Imports {
         self.0.sort_unstable_by(|(a, x, _), (b, y, _)| {
             b.cow_to_lowercase().cmp(&a.cow_to_lowercase()).then_with(|| x.cmp(y))
         });
-        for (src, imported, name) in self.0 {
-            insert(module, prefix, &src, &imported, &name, top);
+        match program {
+            js::Program::Module(module) => {
+                for (src, imported, name) in self.0 {
+                    insert(module, prefix, &src, &imported, &name, top);
+                }
+            }
+            js::Program::Script(script) => {
+                // Preserve the directive prologue and group specifiers by source.
+                let mut declarations = Vec::new();
+                for group in self.0.chunk_by(|a, b| a.0 == b.0) {
+                    declarations.push(require(group, top, unresolved));
+                }
+                script.body.splice(prefix..prefix, declarations.into_iter().rev());
+            }
         }
     }
 }
@@ -183,4 +198,25 @@ fn insert(
             phase: Default::default(),
         })),
     );
+}
+
+fn require(
+    group: &[(String, String, String)],
+    top: SyntaxContext,
+    unresolved: SyntaxContext,
+) -> js::Stmt {
+    use super::codegen::{call, reference, string, variable};
+    let props = group
+        .iter()
+        .map(|(_, imported, local)| {
+            js::ObjectPatProp::KeyValue(js::KeyValuePatProp {
+                key: js::PropName::Ident(imported.as_str().into()),
+                value: Box::new(js::Ident::new(local.as_str().into(), SP, top).into()),
+            })
+        })
+        .collect();
+    let pattern =
+        js::Pat::Object(js::ObjectPat { props, span: SP, optional: false, type_ann: None });
+    let init = call(reference("require", unresolved), vec![string(&group[0].0).into()]);
+    variable(js::VarDeclKind::Const, pattern, Some(init))
 }

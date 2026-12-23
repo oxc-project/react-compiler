@@ -11,7 +11,7 @@ use oxc_span::SourceType;
 use std::{fs, path::Path};
 use swc_common::{FileName, GLOBALS, Globals, Mark, SourceMap, comments::SingleThreadedComments};
 use swc_ecma_ast::Program;
-use swc_ecma_parser::{EsSyntax, Syntax, TsSyntax, parse_file_as_module};
+use swc_ecma_parser::{EsSyntax, Syntax, TsSyntax, parse_file_as_module, parse_file_as_script};
 use swc_ecma_transforms_base::{fixer::fixer, resolver};
 use swc_react_compiler::options::{CompilationMode, PluginOptions};
 
@@ -62,33 +62,43 @@ fn oxc(source: &str, ty: SourceType, options: PluginOptions) -> (Stats, String) 
             diagnostics
         }
     };
-    stats.messages = diagnostics.iter().map(|d| d.message.to_string()).collect();
+    stats.messages = diagnostics.iter().map(|d| format!("{d:?}")).collect();
     program.comments.clear();
     (stats, normalize(&Codegen::new().build(&program).code, ty))
 }
 
 fn compare(map: &SourceMap, path: &Path, options: PluginOptions) -> Option<Stats> {
-    let name = path.to_string_lossy();
     let ty = match path.extension()?.to_str()? {
         "tsx" => SourceType::tsx(),
         "ts" | "mts" | "cts" => SourceType::ts(),
         _ => SourceType::jsx(),
     }
     .with_module(true);
+    let source = fs::read_to_string(path).unwrap();
+    compare_source(map, path, &source, ty, options)
+}
+
+fn compare_source(
+    map: &SourceMap,
+    path: &Path,
+    source: &str,
+    ty: SourceType,
+    options: PluginOptions,
+) -> Option<Stats> {
+    let name = path.display();
     let ts = ty.is_typescript();
     let syntax = if ts {
         Syntax::Typescript(TsSyntax { tsx: ty.is_jsx(), ..Default::default() })
     } else {
         Syntax::Es(EsSyntax { jsx: true, ..Default::default() })
     };
-    let source = fs::read_to_string(path).unwrap();
     let filename = if options.environment.enable_emit_instrument_forget.is_some() {
         FileName::Anon
     } else {
         FileName::Real(path.into())
     };
-    let (actual, output) = swc(map, filename, &source, syntax, options.clone())?;
-    let (expected, text) = oxc(&source, ty, options);
+    let (actual, output) = swc(map, filename, source, syntax, ty.is_script(), options.clone())?;
+    let (expected, text) = oxc(source, ty, options);
     let code = normalize(&output, ty);
     assert_eq!(actual, expected, "{name}");
     if code != text && !same_default_arrow(&code, &text, ty) {
@@ -103,6 +113,7 @@ fn swc(
     filename: FileName,
     source: &str,
     syntax: Syntax,
+    script: bool,
     options: PluginOptions,
 ) -> Option<(Stats, String)> {
     let ts = matches!(syntax, Syntax::Typescript(_));
@@ -110,15 +121,20 @@ fn swc(
     let file = map.new_source_file(filename.into(), source.to_owned());
     let comments = SingleThreadedComments::default();
     let mut errors = Vec::new();
-    let module =
+    let program = if script {
+        parse_file_as_script(&file, syntax, Default::default(), Some(&comments), &mut errors)
+            .map(Program::Script)
+    } else {
         parse_file_as_module(&file, syntax, Default::default(), Some(&comments), &mut errors)
-            .ok()?;
+            .map(Program::Module)
+    }
+    .ok()?;
     if !errors.is_empty() {
         return None;
     }
     let unresolved = Mark::new();
     let top = Mark::new();
-    let mut program = Program::Module(module).apply(resolver(unresolved, top, ts));
+    let mut program = program.apply(resolver(unresolved, top, ts));
     let report =
         swc_react_compiler::compile(&mut program, &file, unresolved, top, options, Some(&comments))
             .unwrap();
@@ -126,7 +142,7 @@ fn swc(
         roots: report.compiled,
         slots: report.memo_slots,
         fatal: report.fatal,
-        messages: report.diagnostics.iter().map(|d| d.message.to_string()).collect(),
+        messages: report.diagnostics.iter().map(|d| format!("{d:?}")).collect(),
     };
     if report.compiled > 0 {
         check_bindings(&name, &program, unresolved, top, ts);
@@ -154,6 +170,7 @@ fn runtime_cases(map: &SourceMap) {
             FileName::Custom("features.js".into()),
             text,
             Syntax::Es(Default::default()),
+            false,
             options,
         )
         .unwrap();
@@ -174,10 +191,62 @@ fn runtime_cases(map: &SourceMap) {
     assert!(status.success());
 }
 
+fn fixtures(map: &SourceMap, dir: &Path) {
+    let mut count = 0;
+    // The snapshot suite uses TSX even for .js. Check each parser's result
+    // on the Flow fixtures too, so new failures and stale exceptions both fail.
+    let mut rejected = std::collections::BTreeMap::from([
+        ("error.todo-hir_fn_type_mismatch.js", false),
+        ("error.todo-hir_fn_type_mismatch_1.js", false),
+        ("error.todo-hir_fn_type_mismatch_2.js", false),
+        ("error.todo-hir_jsxtext_nbsp.js", false),
+        ("error.todo-hir_loc_diff_1.js", false),
+        ("error.todo-hir_silent_rust_fail.js", true),
+        ("error.todo-pattern2_type_to_object.js", false),
+        ("error.todo-pattern3_type_to_poly.js", false),
+        ("error.todo-round2_float_precision.js", false),
+        ("error.todo-round2_fn_type_component_to_other.js", false),
+        ("error.todo-round2_id_numbering.js", false),
+        ("error.todo-round2_identifier_diff.js", true),
+        ("error.todo-round2_severity_diff.js", false),
+    ]);
+    let mut shared_errors = 0;
+    let mut swc_errors = 0;
+    for path in [false, true].into_iter().flat_map(|ts| module_files(dir, ts)) {
+        let source = fs::read_to_string(&path).unwrap().replace("\r\n", "\n").replace('\r', "\n");
+        let (ty, options) = common::parse_pragma(&source);
+        GLOBALS.set(&Globals::new(), || {
+            if compare_source(map, &path, &source, ty, options).is_some() {
+                count += 1;
+            } else {
+                let alloc = Allocator::default();
+                let parsed = Source::from_str(&source, ty, &alloc).parse();
+                let name = path.strip_prefix(dir).unwrap().to_str().unwrap();
+                let oxc_accepted = parsed.diagnostics.is_empty();
+                assert_eq!(
+                    rejected.remove(name),
+                    Some(oxc_accepted),
+                    "unexpected parse result for {name}"
+                );
+                if oxc_accepted {
+                    swc_errors += 1;
+                } else {
+                    shared_errors += 1;
+                }
+            }
+        });
+    }
+    assert!(rejected.is_empty(), "stale parser exceptions {rejected:?}");
+    println!(
+        "{count} configured fixtures matched, {shared_errors} rejected by both parsers, {swc_errors} rejected by SWC alone"
+    );
+}
+
 fn main() {
     let dir =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/oxc_react_compiler/fixtures");
     let map = SourceMap::default();
+    fixtures(&map, &dir);
     GLOBALS.set(&Globals::new(), || {
         feature_cases(&map, &dir);
         runtime_cases(&map);

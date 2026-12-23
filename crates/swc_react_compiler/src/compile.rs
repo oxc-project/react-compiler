@@ -71,13 +71,30 @@ impl PipelineContext for Context {
     fn add_new_reference(&mut self, _: &str) {}
 }
 
-fn directive(item: &js::ModuleItem) -> Option<&str> {
-    if let js::ModuleItem::Stmt(js::Stmt::Expr(e)) = item
+fn directive(stmt: &js::Stmt) -> Option<&str> {
+    if let js::Stmt::Expr(e) = stmt
         && let js::Expr::Lit(js::Lit::Str(s)) = &*e.expr
     {
         return s.value.as_str();
     }
     None
+}
+
+fn directives<'a>(
+    iter: impl Iterator<Item = Option<&'a str>>,
+    options: &PluginOptions,
+) -> (usize, bool) {
+    let mut prefix = 0;
+    let mut disabled = false;
+    for text in iter.map_while(|s| s) {
+        prefix += 1;
+        disabled |= find_directive_disabling_memoization(
+            std::iter::once(text),
+            options.custom_opt_out_directives.as_deref(),
+        )
+        .is_some();
+    }
+    (prefix, disabled)
 }
 
 fn runtime_import<'a>(item: &'a js::ModuleItem, runtime: &str) -> Option<&'a js::ImportDecl> {
@@ -129,7 +146,7 @@ pub fn compile_components(
     )
 }
 
-/// Experimental equivalent of OXC's all-functions mode for resolved modules.
+/// Experimental equivalent of OXC's all-functions mode for resolved programs.
 /// Only use on inputs where compiling every program-scope function is intended.
 /// The resolver and source requirements are the same as for [`compile_components`].
 pub fn compile_all(
@@ -152,7 +169,7 @@ pub fn compile_all(
     )
 }
 
-/// Compile a resolved JS, JSX, TS or TSX module. Pass the parser's comment
+/// Compile a resolved JS, JSX, TS or TSX program. Pass the parser's comment
 /// store for suppression handling and printing. On a fatal report neither
 /// the program nor its comments have been modified.
 pub fn compile(
@@ -188,39 +205,42 @@ fn compile_selected(
     file: Option<&swc_common::FileName>,
     mut select: Option<impl FnMut(u32) -> bool>,
 ) -> Result<CompileReport, OxcDiagnostic> {
-    let js::Program::Module(module) = program else {
-        return Err(OxcDiagnostic::error("SWC emission requires an ES module"));
-    };
-    if module
-        .body
-        .iter()
-        .filter_map(|i| runtime_import(i, options.target.runtime_module()))
-        .any(imports_cache)
-    {
-        return Ok(CompileReport::default());
-    }
-    if let Some(diagnostics) = react_compiler_core::options::validate_imports(
-        options.environment.validate_blocklisted_imports.as_deref(),
-        module.body.iter().filter_map(|item| {
-            if let js::ModuleItem::ModuleDecl(js::ModuleDecl::Import(i)) = item {
-                Some((i.src.value.as_str()?, super::syntax::span(&*i.src, base.0)))
-            } else {
-                None
+    let (prefix, module_opt_out) = match &*program {
+        js::Program::Script(script) => directives(script.body.iter().map(directive), &options),
+        js::Program::Module(module) => {
+            if module
+                .body
+                .iter()
+                .filter_map(|i| runtime_import(i, options.target.runtime_module()))
+                .any(imports_cache)
+            {
+                return Ok(CompileReport::default());
             }
-        }),
-    ) {
-        return Ok(CompileReport {
-            fatal: should_panic(&diagnostics, options.panic_threshold),
-            diagnostics,
-            ..Default::default()
-        });
-    }
-    let prefix = module.body.iter().take_while(|i| directive(i).is_some()).count();
-    let module_opt_out = find_directive_disabling_memoization(
-        module.body[..prefix].iter().filter_map(directive),
-        options.custom_opt_out_directives.as_deref(),
-    )
-    .is_some();
+            if let Some(diagnostics) = react_compiler_core::options::validate_imports(
+                options.environment.validate_blocklisted_imports.as_deref(),
+                module.body.iter().filter_map(|item| {
+                    if let js::ModuleItem::ModuleDecl(js::ModuleDecl::Import(i)) = item {
+                        Some((i.src.value.as_str()?, super::syntax::span(&*i.src, base.0)))
+                    } else {
+                        None
+                    }
+                }),
+            ) {
+                return Ok(CompileReport {
+                    fatal: should_panic(&diagnostics, options.panic_threshold),
+                    diagnostics,
+                    ..Default::default()
+                });
+            }
+            directives(
+                module.body.iter().map(|item| match item {
+                    js::ModuleItem::Stmt(stmt) => directive(stmt),
+                    _ => None,
+                }),
+                &options,
+            )
+        }
+    };
     if unresolved_mark == top_level_mark
         || [unresolved_mark, top_level_mark].contains(&Mark::root())
     {
@@ -378,7 +398,7 @@ fn compile_selected(
                             // Repeated insertAfter calls anchor to the same declaration.
                             edits.siblings.insert(base.0 + offset, stmts.rev().collect());
                         } else {
-                            helpers.extend(stmts.map(js::ModuleItem::Stmt));
+                            helpers.extend(stmts);
                         }
                     }
                     context.report.compiled += 1;
@@ -438,15 +458,18 @@ fn compile_selected(
         debug_assert!(
             edits.functions.is_empty() && edits.siblings.is_empty() && edits.pending.is_empty()
         );
-        let js::Program::Module(module) = program else { unreachable!() };
         imports.apply(
-            module,
+            program,
             prefix,
             top,
+            unresolved,
             (outlined_cache || context.report.memo_slots > 0)
                 .then(|| (context.options.target.runtime_module(), runtime.as_str())),
         );
-        module.body.extend(helpers);
+        match program {
+            js::Program::Module(m) => m.body.extend(helpers.into_iter().map(js::ModuleItem::Stmt)),
+            js::Program::Script(s) => s.body.extend(helpers),
+        }
     }
     Ok(context.report)
 }
