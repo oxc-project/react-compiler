@@ -26,13 +26,7 @@ check:
   cargo check --workspace --all-targets --all-features --locked
 
 test:
-  cargo test --workspace --all-features
-  cargo test --locked -p oxc_react_compiler -p compiler-frontends perf_enter_ssa_cfg_many_sequential_blocks_fixture -- --ignored
-  cargo run --locked -p compiler-frontends --bin numbers
-  cargo run --locked -p compiler-frontends --bin hir
-  cargo run --locked -p compiler-frontends --bin codegen
-  cargo run --locked -p compiler-frontends --bin configured
-  cargo run --locked -p compiler-frontends --example host
+  cargo test --workspace --all-features --locked
 
 lint:
   cargo clippy --workspace --all-targets --all-features -- --deny warnings
@@ -46,11 +40,11 @@ napi:
   pnpm --filter oxc-transform-react build-test
   pnpm --filter oxc-transform-react test
 
-# Import oxc commits that touched the core or OXC adapter (default: up to oxc main).
+# Import oxc commits that touched the mirrored compiler crates (default: up to oxc main).
 sync-from-oxc *rev:
   scripts/sync-from-oxc.sh {{rev}}
 
-# Export this repo's core and OXC adapter commits onto a branch in the ../oxc-sync worktree.
+# Export this repo's mirrored compiler commits onto a branch in the ../oxc-sync worktree.
 sync-to-oxc *base:
   scripts/sync-to-oxc.sh {{base}}
 

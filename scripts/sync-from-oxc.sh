@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Pull changes to the shared core and OXC adapter inside oxc into this repo.
+# Pull changes to the mirrored compiler crates inside oxc into this repo.
 #
 #   scripts/sync-from-oxc.sh [oxc-rev]     (default: oxc main)
 #
-# Replays every oxc commit in `$(cat oxc-version)..<oxc-rev>` that touched either crate as
+# Replays every oxc commit in `$(cat oxc-version)..<oxc-rev>` that touched a mirrored crate as
 # its own commit (author, date and message preserved, plus an `Oxc-Commit:` trailer),
 # skipping oxc commits that were themselves syncs from this repo. Then bumps
 # `oxc-version` and the oxc git dependency rev to <oxc-rev>.

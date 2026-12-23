@@ -50,7 +50,7 @@ resolver pass is required. The caller owns printing and source maps.
 Run the host's normal hygiene or renaming pass before printing. A local
 binding can share a spelling with a generated global such as `DEV`.
 Syntax contexts distinguish them in the AST, and hygiene preserves that
-distinction in text. See the [TSX host example](../../tasks/frontends/examples/host.rs).
+distinction in text. See the [TSX host example](examples/host.rs).
 
 ### Selection and options
 
@@ -111,7 +111,7 @@ printer directives are not guaranteed. Passing `None` avoids comment work.
 Original and rewritten nodes with source locations use absolute SWC spans.
 Synthetic cache bookkeeping may have no location. To emit a source map,
 supply a mappings buffer to `JsWriter` and use `SourceMap::build_source_map`
-on the host's original map. See the [working example](../../tasks/frontends/src/bin/configured.rs)
+on the host's original map. See the [working example](tests/parity/main.rs)
 for the printer and lookup checks.
 
 ## Explicit selection and all-functions shortcuts
@@ -168,5 +168,5 @@ declarations stay in the original statement list, while expression roots
 append helpers at module scope. The emitter supports object methods, JSX
 including FBT, and JavaScript strings containing lone surrogates.
 
-The [differential runners](../../tasks/frontends/) compare HIR and native
-output against OXC.
+Run `cargo test -p swc_react_compiler` to compare HIR and emitted programs
+against OXC and exercise the host example. The runtime checks require Node.js.

@@ -2,14 +2,14 @@
 
 A Rust port of the [React Compiler](https://github.com/react/react/tree/main/compiler) with native OXC and SWC frontends.
 
-| Path                                               | What                                                                             |
-| -------------------------------------------------- | -------------------------------------------------------------------------------- |
-| [react_compiler_core](crates/react_compiler_core/) | Syntax and scope interfaces, HIR, passes, and shared reactive code generation.   |
-| [oxc_react_compiler](crates/oxc_react_compiler/)   | OXC lowering, compilation, linting, code generation, and the fixture corpus.     |
-| [swc_react_compiler](crates/swc_react_compiler/)   | SWC lowering, linting and native code generation for resolved programs.          |
-| [compiler-frontends](tasks/frontends/)             | Differential HIR and output checks, runtime smoke test, and frontend benchmarks. |
-| `tasks/sprout/`                                    | Runtime conformance: runs fixtures before and after compilation.                 |
-| `napi/transform-react/`                            | The `oxc-transform-react` npm package.                                           |
+| Path                                                               | What                                                                           |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| [react_compiler_core](crates/react_compiler_core/)                 | Syntax and scope interfaces, HIR, passes, and shared reactive code generation. |
+| [oxc_react_compiler](crates/oxc_react_compiler/)                   | OXC lowering, compilation, linting, code generation, and the fixture corpus.   |
+| [swc_react_compiler](crates/swc_react_compiler/)                   | SWC lowering, linting and native code generation for resolved programs.        |
+| [react_compiler_test_support](crates/react_compiler_test_support/) | Shared fixtures, compiler assertions, and allocation budgets.                  |
+| `tasks/sprout/`                                                    | Runtime conformance: runs fixtures before and after compilation.               |
+| `napi/transform-react/`                                            | The `oxc-transform-react` npm package.                                         |
 
 ## Development
 
@@ -20,19 +20,28 @@ just sprout   # runtime conformance on OXC and SWC
 just sprout --backend swc --filter gating  # focus on a single backend or fixture
 just napi     # build and test oxc-transform-react
 just ready    # fmt, check, test, lint
-cargo run --locked -p compiler-frontends --bin hir      # compare OXC and SWC lowering
-cargo run --locked -p compiler-frontends --bin codegen  # compare emitted programs
+cargo test                                  # both frontends
+cargo test -p oxc_react_compiler             # OXC only
+cargo test -p swc_react_compiler             # SWC and comparisons with OXC
 ```
+
+Both frontend suites run the same transform cases, allocation checks, and compiler fixtures.
+The corpus and reviewed snapshots stay under `crates/oxc_react_compiler/` so their paths
+remain stable in the oxc mirror. Only the OXC suite writes snapshots.
+The SWC suite checks the OXC reference against those snapshots, then compares both
+frontends' diagnostics, lint results, per-function outcomes and normalized output.
+It also checks HIR and resolved bindings. [Known parser differences](crates/swc_react_compiler/tests/parity/parser.rs)
+are checked explicitly. The SWC runtime checks use Node.js. Run `just sprout` for the full
+runtime suite.
 
 ## Relationship with oxc
 
 Oxlint's React rules use the OXC frontend. The oxc workspace mirrors
-`crates/react_compiler_core/` and `crates/oxc_react_compiler/` at the same paths.
+the core, OXC frontend, and shared test support crates at the same paths.
 The SWC adapter and parity runner stay here. Use `cargo build -p swc_react_compiler`
-to build the SWC frontend on its own. Default builds keep the OXC dependency set.
+to build the SWC frontend on its own. Use `cargo build -p oxc_react_compiler` for an OXC-only build.
 The SWC frontend is experimental and unpublished. Its [host integration guide](crates/swc_react_compiler/README.md)
-describes marks, comments and downstream passes. The [test guide](tasks/frontends/README.md)
-explains how cross-frontend comparisons and performance measurements work.
+describes marks, comments and downstream passes.
 
 - **This repo is the source of truth.** Make compiler changes here.
 - It builds against oxc as a git dependency pinned to the commit in [`oxc-version`](./oxc-version).
@@ -49,7 +58,7 @@ just sync-from-oxc            # up to oxc main
 just sync-from-oxc <oxc-sha>  # up to a specific commit
 ```
 
-This replays each oxc commit that touched either mirrored crate since `oxc-version`, with
+This replays each oxc commit that touched any mirrored crate since `oxc-version`, with
 the original author and message plus an `Oxc-Commit:` trailer. It skips oxc commits that were
 syncs from this repo, then bumps `oxc-version` and the git dependency rev.
 
@@ -59,7 +68,7 @@ syncs from this repo, then bumps `oxc-version` and the git dependency rev.
 just sync-to-oxc
 ```
 
-This replays this repo's commits to both mirrored crates since the last sync (found from
+This replays this repo's commits to the mirrored crates since the last sync (found from
 the newest oxc commit titled `... sync from react-compiler@<sha>`) onto a new branch in
 `../oxc-sync`. Commits that came from oxc are skipped. Build and test there, then open an oxc PR
 titled `chore(react_compiler): sync from react-compiler@<sha>` as printed by the script.

@@ -9,8 +9,7 @@ use oxc_react_compiler::{CompileResult, compile};
 use oxc_semantic::SemanticBuilder;
 use serde::{Deserialize, Serialize};
 
-#[path = "../../../crates/oxc_react_compiler/tests/common/mod.rs"]
-mod fixture;
+use react_compiler_test_support::fixture;
 #[cfg(feature = "swc")]
 mod swc;
 

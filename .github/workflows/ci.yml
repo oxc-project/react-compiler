@@ -33,9 +33,7 @@ jobs:
             rust
             pnpm
       - run: cargo check --workspace --all-targets --all-features --locked
-      - run: cargo test --workspace --all-features
-      - run: cargo test --locked -p oxc_react_compiler -p compiler-frontends perf_enter_ssa_cfg_many_sequential_blocks_fixture -- --ignored
-      - run: cargo run --locked -p compiler-frontends --bin numbers
+      - run: cargo test --workspace --all-features --locked
       - name: Check standalone SWC dependencies
         run: |
           cargo check --locked -p swc_react_compiler
@@ -43,12 +41,6 @@ jobs:
           if grep -E '^oxc_(ast|parser|semantic|codegen) ' <<< "$tree"; then
             exit 1
           fi
-      - run: cargo run --locked -p compiler-frontends --bin hir
-      - run: cargo run --locked -p compiler-frontends --bin codegen
-      - run: cargo run --locked -p compiler-frontends --bin configured
-      - run: cargo run --locked -p compiler-frontends --example host
-      # Verify the full benchmark corpus without timing it.
-      - run: cargo run --locked -p compiler-frontends --bin bench_frontends -- 0
       - run: git diff --exit-code # Must commit everything
 
   sprout:

@@ -1,8 +1,0 @@
-input?.[key()]?.(arg())
-[Name("input"), Guard { test: 0, result: Some(9) }, Name("key"), Call { callee: 2, receiver: None, argc: 0 }, Computed(0, 3), Guard { test: 4, result: Some(9) }, Name("arg"), Call { callee: 6, receiver: None, argc: 0 }, Argument(7), Call { callee: 4, receiver: Some(0), argc: 1 }]
-
-(input?.method)(value)
-[Name("input"), Guard { test: 0, result: Some(2) }, Property(0, "method"), Name("value"), Argument(3), Call { callee: 2, receiver: Some(0), argc: 1 }]
-
-x?.[y?.key]?.z
-[Name("x"), Guard { test: 0, result: Some(7) }, Name("y"), Guard { test: 2, result: Some(4) }, Property(2, "key"), Computed(0, 4), Guard { test: 5, result: Some(7) }, Property(5, "z")]

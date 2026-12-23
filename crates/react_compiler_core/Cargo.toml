@@ -31,6 +31,9 @@ rustc-hash = { workspace = true }
 cow-utils = { workspace = true }
 smallvec = { workspace = true }
 
+[dev-dependencies]
+oxc_ecmascript = { workspace = true }
+
 [lints.clippy]
 result_large_err = "allow" # `Result<T, OxcDiagnostic>` everywhere; same trade-off as the workspace allow
 

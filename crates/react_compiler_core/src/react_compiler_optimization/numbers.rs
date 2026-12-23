@@ -1,5 +1,5 @@
 //! Numeric coercions used by constant folding. Keep these independent of AST
-//! libraries. The frontend conformance runner checks them against oxc_ecmascript.
+//! libraries. The numeric coercion test checks them against oxc_ecmascript.
 
 use oxc_syntax::{identifier::is_white_space, line_terminator::is_line_terminator};
 

@@ -30,5 +30,23 @@ swc_common = { workspace = true }
 swc_ecma_ast = { workspace = true }
 swc_ecma_visit = { workspace = true }
 
+[dev-dependencies]
+react_compiler_test_support = { workspace = true, features = ["suite"] }
+oxc_react_compiler = { workspace = true, features = ["experimental_frontend"] }
+oxc_ast = { workspace = true }
+oxc_codegen = { workspace = true }
+oxc_parser = { workspace = true }
+oxc_semantic = { workspace = true }
+swc_common = { workspace = true, features = ["sourcemap"] }
+swc_ecma_codegen = { workspace = true }
+swc_ecma_parser = { workspace = true }
+swc_ecma_transforms_base = { workspace = true }
+swc_ecma_transforms_react = { workspace = true }
+swc_ecma_transforms_typescript = { workspace = true }
+
+[[example]]
+name = "host"
+test = true
+
 [lints.clippy]
 result_large_err = "allow"

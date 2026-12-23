@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Push changes to the shared core and OXC adapter in this repo into an oxc branch.
+# Push changes to the mirrored compiler crates in this repo into an oxc branch.
 #
 #   scripts/sync-to-oxc.sh [base]
 #
@@ -48,7 +48,7 @@ fi
 git -C "$SYNC_DIR" checkout --quiet -B "$BRANCH" "$OXC_REMOTE/main"
 git -C "$SYNC_DIR" am --3way --keep-cr "$PATCHES"/*.patch
 
-# The workspace manifests differ, so patches only cover the two crates.
+# The workspace manifests differ, so patches only cover the mirrored crates.
 # Register the core and its source-hash dependency, including worktrees
 # that already have the core from an earlier sync.
 if ! grep -q '^hmac-sha256 =' "$SYNC_DIR/Cargo.toml"; then
@@ -65,6 +65,12 @@ if [ -f "$SYNC_DIR/crates/react_compiler_core/Cargo.toml" ] &&
     gsub(/oxc_react_compiler/, "react_compiler_core", dep)
     print dep
   } { print }' "$SYNC_DIR/Cargo.toml" > "$PATCHES/Cargo.toml"
+  cp "$PATCHES/Cargo.toml" "$SYNC_DIR/Cargo.toml"
+fi
+if ! grep -q '^react_compiler_test_support =' "$SYNC_DIR/Cargo.toml"; then
+  test_dep="$(grep '^react_compiler_test_support =' "$ROOT/Cargo.toml")"
+  awk -v dep="$test_dep" '/^react_compiler_core =/ { print dep } { print }' \
+    "$SYNC_DIR/Cargo.toml" > "$PATCHES/Cargo.toml"
   cp "$PATCHES/Cargo.toml" "$SYNC_DIR/Cargo.toml"
 fi
 if ! git -C "$SYNC_DIR" diff --quiet -- Cargo.toml; then

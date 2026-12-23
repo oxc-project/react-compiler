@@ -1,8 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "napi/transform-react", "tasks/frontends", "tasks/sprout"]
-# Keep the normal OXC build independent of SWC and the comparison harness.
-default-members = ["crates/oxc_react_compiler", "napi/transform-react", "tasks/sprout"]
+members = ["crates/*", "napi/transform-react", "tasks/sprout"]
 
 [workspace.package]
 authors = ["Boshen <boshenc@gmail.com>", "Oxc contributors"]
@@ -125,6 +123,7 @@ unused_dependencies = "allow"
 unused_workspace_dependencies = "allow"
 
 [workspace.dependencies]
+react_compiler_test_support = { path = "crates/react_compiler_test_support" }
 react_compiler_core = { path = "crates/react_compiler_core", version = "0.163.0" }
 oxc_react_compiler = { path = "crates/oxc_react_compiler" }
 swc_react_compiler = { path = "crates/swc_react_compiler" }

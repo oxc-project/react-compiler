@@ -44,7 +44,7 @@ oxc_parser = { workspace = true }
 
 # Snapshot testing of the compiler over the upstream fixture corpus (tests/snapshot.rs).
 insta = { workspace = true, features = ["glob"] }
-convert_case = { workspace = true }
+react_compiler_test_support = { workspace = true, features = ["suite"] }
 
 # Match the core's lint settings in both workspaces.
 [lints.clippy]
