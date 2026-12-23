@@ -5,17 +5,18 @@
  * LICENSE file in the root directory of this source tree.
  */
 // Comment syntax and diagnostics shared by native frontends.
-use oxc_diagnostics::OxcDiagnostic;
+use crate::options::PluginOptions;
+use oxc_diagnostics::{Diagnostics, OxcDiagnostic};
 use oxc_span::Span;
 
 #[derive(Debug, Clone, Copy)]
-pub enum SuppressionSource {
+enum SuppressionSource {
     Eslint,
     Flow,
 }
 
 /// Check if a comment value matches `eslint-disable-next-line <rule>` for any rule in `rule_names`.
-pub fn matches_eslint_disable_next_line<S: AsRef<str>>(value: &str, rule_names: &[S]) -> bool {
+fn matches_eslint_disable_next_line<S: AsRef<str>>(value: &str, rule_names: &[S]) -> bool {
     value
         .strip_prefix("eslint-disable-next-line ")
         .or_else(|| value.strip_prefix("oxlint-disable-next-line "))
@@ -23,25 +24,17 @@ pub fn matches_eslint_disable_next_line<S: AsRef<str>>(value: &str, rule_names: 
 }
 
 /// Check if a comment value matches `eslint-disable <rule>` for any rule in `rule_names`.
-pub fn matches_eslint_disable<S: AsRef<str>>(value: &str, rule_names: &[S]) -> bool {
+fn matches_eslint_disable<S: AsRef<str>>(value: &str, rule_names: &[S]) -> bool {
     value
         .strip_prefix("eslint-disable ")
         .or_else(|| value.strip_prefix("oxlint-disable "))
         .is_some_and(|rest| rule_names.iter().any(|name| rest.starts_with(name.as_ref())))
 }
 
-/// Check if a comment value matches `eslint-enable <rule>` for any rule in `rule_names`.
-pub fn matches_eslint_enable<S: AsRef<str>>(value: &str, rule_names: &[S]) -> bool {
-    value
-        .strip_prefix("eslint-enable ")
-        .or_else(|| value.strip_prefix("oxlint-enable "))
-        .is_some_and(|rest| rule_names.iter().any(|name| rest.starts_with(name.as_ref())))
-}
-
 /// Check if a comment value matches a Flow suppression pattern.
 /// Matches: $FlowFixMe[react-rule, $FlowFixMe_xxx[react-rule,
 ///          $FlowExpectedError[react-rule, $FlowIssue[react-rule
-pub fn matches_flow_suppression(value: &str) -> bool {
+fn matches_flow_suppression(value: &str) -> bool {
     // Find "$Flow" anywhere in the value
     let Some(idx) = value.find("$Flow") else {
         return false;
@@ -66,7 +59,7 @@ pub fn matches_flow_suppression(value: &str) -> bool {
 }
 
 impl SuppressionSource {
-    pub fn diagnostic(self, value: &str, span: Span) -> OxcDiagnostic {
+    fn diagnostic(self, value: &str, span: Span) -> OxcDiagnostic {
         let reason = match self {
             SuppressionSource::Eslint => {
                 "React Compiler has skipped optimizing this component because one or more React ESLint rules were disabled"
@@ -82,5 +75,89 @@ impl SuppressionSource {
         );
 
         crate::diagnostics::suppression(reason, description, span)
+    }
+}
+
+struct Suppression<T> {
+    span: Span,
+    text: T,
+    source: SuppressionSource,
+    whole_file: bool,
+}
+
+/// OXC borrows comment text directly. SWC can release the comment store
+/// before compilation by retaining just the matching comments.
+pub struct Suppressions<T>(Vec<Suppression<T>>);
+
+impl<T: AsRef<str>> Suppressions<T> {
+    pub fn collect<'a>(
+        options: &PluginOptions,
+        comments: impl Iterator<Item = (Span, &'a str)>,
+        retain: impl Fn(&'a str) -> T,
+    ) -> Self {
+        // React 03e775554a, entrypoint/program.rs. When both validations
+        // run, the compiler itself checks the suppressed rules.
+        let env = &options.environment;
+        if env.validate_exhaustive_memoization_dependencies && env.validate_hooks_usage {
+            Self::scan(comments, retain, &[] as &[&str], options.flow_suppressions)
+        } else if let Some(rules) = &options.eslint_suppression_rules {
+            Self::scan(comments, retain, rules, options.flow_suppressions)
+        } else {
+            Self::scan(
+                comments,
+                retain,
+                &["react-hooks/exhaustive-deps", "react-hooks/rules-of-hooks"],
+                options.flow_suppressions,
+            )
+        }
+    }
+
+    fn scan<'a>(
+        comments: impl Iterator<Item = (Span, &'a str)>,
+        retain: impl Fn(&'a str) -> T,
+        rules: &[impl AsRef<str>],
+        flow: bool,
+    ) -> Self {
+        let mut found = Vec::new();
+        if rules.is_empty() && !flow {
+            return Self(found);
+        }
+        for (span, raw) in comments {
+            let may_flow = flow && raw.as_bytes().contains(&b'$');
+            let may_eslint = !rules.is_empty()
+                && raw
+                    .as_bytes()
+                    .iter()
+                    .find(|b| !b.is_ascii_whitespace())
+                    .is_some_and(|&b| b == b'e' || b == b'o' || b >= 0x80);
+            if !may_flow && !may_eslint {
+                continue;
+            }
+            let value = raw.trim();
+            let (source, whole_file) =
+                if may_eslint && matches_eslint_disable_next_line(value, rules) {
+                    (SuppressionSource::Eslint, false)
+                } else if may_flow && matches_flow_suppression(value) {
+                    (SuppressionSource::Flow, false)
+                } else if may_eslint && matches_eslint_disable(value, rules) {
+                    (SuppressionSource::Eslint, true)
+                } else {
+                    continue;
+                };
+            found.push(Suppression { span, text: retain(value), source, whole_file });
+        }
+        // SWC's leading and trailing comments come from separate maps.
+        found.sort_by_key(|s| s.span.start);
+        Self(found)
+    }
+
+    pub fn check(&self, root: Span) -> Result<(), Diagnostics> {
+        let mut errors = Diagnostics::new();
+        for s in &self.0 {
+            if s.whole_file || (s.span.start > root.start && s.span.end < root.end) {
+                errors.push(s.source.diagnostic(s.text.as_ref(), s.span));
+            }
+        }
+        if errors.is_empty() { Ok(()) } else { Err(errors) }
     }
 }

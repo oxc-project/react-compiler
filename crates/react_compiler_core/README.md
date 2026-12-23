@@ -1,6 +1,9 @@
 # React Compiler core
 
-This crate owns HIR, the shared lowering algorithms, compiler options,
+Both adapters use [program policy](src/program.rs) for root selection,
+directive precedence, gating, outcomes and bailout handling. Each adapter
+visits its native AST and applies successful edits after file-wide checks.
+The core also owns HIR, the shared lowering algorithms, compiler options,
 diagnostics, and the [pass pipeline](src/pipeline.rs). The pipeline starts with
 a lowered function and runs SSA construction, inference, validation, optimization,
 and reactive scope analysis. The frontend supplies file state through

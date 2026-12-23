@@ -1,13 +1,13 @@
 //! Apply native output only after a root and all its outlined functions succeed.
 use super::scopes::SwcScopes;
-use super::{FunctionCompilationOutcome, FunctionCompilationOutcomeKind as Kind, LintResult};
+use super::{FunctionCompilationOutcome, LintResult};
 use react_compiler_core::diagnostics::frontend_invariant;
 use react_compiler_core::react_compiler_hir::{
     HirFunction, ReactFunctionType, environment::Environment,
 };
 
+use super::Settings;
 use super::codegen::{self, Output};
-use super::{Settings, comments::Suppressions};
 use oxc_diagnostics::{Diagnostics, OxcDiagnostic};
 use oxc_str::Ident;
 use react_compiler_core::{
@@ -16,6 +16,7 @@ use react_compiler_core::{
         CompilationMode, CompilerOutputMode, PluginOptions, find_directive_disabling_memoization,
     },
     pipeline::{self, FunctionResult, PipelineContext},
+    program::{Compiled, FunctionPolicy},
     react_compiler_hir::environment::{CompiledEnvironmentTemplate, OutputMode, UidTable},
     scope::SymbolNames,
 };
@@ -343,7 +344,7 @@ fn compile_selected(
         suffix += 1;
     }
     names.0.insert(runtime.as_str().into());
-    let suppressions = Suppressions::collect(comments, base, source.len(), &options);
+    let suppressions = super::comments::suppressions(comments, base, source.len(), &options);
     let explicit = select.is_some();
     let allocator = oxc_allocator::Allocator::default();
     let template = CompiledEnvironmentTemplate::for_file(
@@ -354,11 +355,7 @@ fn compile_selected(
     let settings = Settings {
         dynamic: options.dynamic_gating.clone(),
         mode: (!explicit).then_some(options.compilation_mode),
-        output: match CompilerOutputMode::from_opts(&options) {
-            CompilerOutputMode::Lint => OutputMode::Lint,
-            CompilerOutputMode::Client => OutputMode::Client,
-            CompilerOutputMode::Ssr => OutputMode::Ssr,
-        },
+        output: CompilerOutputMode::from_opts(&options).into(),
         template: &template,
     };
     let file = File {
@@ -389,35 +386,15 @@ fn compile_selected(
             if context.report.fatal {
                 return;
             }
-            let opt_out = find_directive_disabling_memoization(
-                root.directives(),
-                context.options.custom_opt_out_directives.as_deref(),
-            );
-            let directive = if module_opt_out {
-                Some("Module opt-out directive")
-            } else if context.options.ignore_use_no_forget {
-                None
-            } else {
-                opt_out
-            };
-            let opted_out = directive.is_some();
-            let dynamic = context
-                .options
-                .dynamic_gating
-                .as_ref()
-                .map_or(Ok(None), |cfg| root.gate(base.0, cfg));
-            let gate = dynamic
-                .as_ref()
-                .ok()
-                .and_then(Option::as_ref)
-                .map(|g| g.gating.clone())
-                .or_else(|| context.options.gating.clone());
+            let mut policy =
+                FunctionPolicy::new(root.directives(base.0), &context.options, module_opt_out);
+            let opted_out = policy.opted_out();
             let (mut function, mut private) = match root {
                 Root::Declaration(f, _) => (f.ctxt, None),
                 Root::Arrow(a) => (a.ctxt, None),
                 Root::Expression(f) => (f.function.ctxt, f.ident.as_ref().map(|i| i.ctxt)),
             };
-            if gate.is_some() {
+            if policy.gated() {
                 function = super::gating::fresh(top);
                 private = private.map(|_| super::gating::fresh(top));
             }
@@ -428,13 +405,8 @@ fn compile_selected(
             };
             ctx.env.allow_outer_lexical_outlining = sibling;
 
-            let compile = || {
-                if let Err(errors) = dynamic
-                    && !root.directives().any(|d| matches!(d, "use memo" | "use forget"))
-                {
-                    return Err(errors);
-                }
-                suppressions.check(root.span(), base)?;
+            let result = policy.run(|| {
+                suppressions.check(super::syntax::span(&root.span(), base.0))?;
                 let hir = result?;
                 if (explicit && hir.is_async) || hir.generator {
                     return Ok(FunctionResult::Skipped("async or generator component"));
@@ -451,31 +423,19 @@ fn compile_selected(
                     &mut context,
                     Target { function, private, helper_scope },
                 )
-            };
-            let result = compile();
-            if let Some(outcomes) = &mut outcomes {
-                let (kind, reason, slots) = match &result {
-                    Ok(FunctionResult::Compiled(emission)) => {
-                        (Kind::Compiled, None, Some(emission.output.slots))
-                    }
-                    Ok(FunctionResult::Skipped(reason)) => (Kind::Skipped, Some(*reason), None),
-                    Ok(FunctionResult::Analyzed) => (Kind::Analyzed, None, None),
-                    Err(errors) => {
-                        (Kind::Bailout, errors.iter().next().map(|d| d.message.as_ref()), None)
-                    }
-                };
-                outcomes.push(FunctionCompilationOutcome::new(
-                    super::syntax::span(&root.span(), base.0),
-                    directive,
-                    kind,
-                    reason,
-                    slots,
-                ));
-            }
-            match result {
-                Ok(FunctionResult::Compiled(Emission { mut output, mut outlined, components }))
-                    if !opted_out =>
-                {
+            });
+            match policy.finish(
+                result,
+                Some(super::syntax::span(&root.span(), base.0)),
+                || root.diagnostic_span(base.0),
+                &mut context.report.diagnostics,
+                outcomes.as_deref_mut(),
+                |f| f.output.slots,
+            ) {
+                Ok(Some(Compiled {
+                    output: Emission { mut output, mut outlined, components },
+                    gate,
+                })) => {
                     for helper in &outlined {
                         names.0.insert(helper.ident.sym.clone());
                     }
@@ -536,15 +496,9 @@ fn compile_selected(
                         edits.functions.insert(base.0 + offset, output);
                     }
                 }
-                Ok(_) => context.report.skipped += 1,
-                Err(errors) => {
-                    context.report.fatal =
-                        opt_out.is_none() && should_panic(&errors, context.options.panic_threshold);
-                    react_compiler_core::diagnostics::log_error(
-                        &errors,
-                        Some(root.diagnostic_span(base.0)),
-                        &mut context.report.diagnostics,
-                    );
+                Ok(None) => context.report.skipped += 1,
+                Err(_) => {
+                    context.report.fatal = true;
                     context.report.skipped += 1;
                 }
             }

@@ -31,29 +31,20 @@ use oxc_syntax::scope::ScopeId;
 use oxc_syntax::symbol::SymbolId;
 
 use super::compile_result::{
-    CodegenFunction, CompileResult, FunctionCompilationOutcome, FunctionCompilationOutcomeKind,
-    FunctionCompile, OutlinedFunction,
+    CodegenFunction, CompileResult, FunctionCompilationOutcome, FunctionCompile, OutlinedFunction,
 };
 use super::imports::ProgramContext;
 use super::pipeline;
-use super::suppression::filter_suppressions_that_affect_function;
-use super::suppression::find_program_suppressions;
-use super::suppression::suppressions_to_diagnostics;
 use crate::options::{
     CompilationMode, CompilerOutputMode, GatingConfig, PanicThreshold, PluginOptions,
     find_directive_disabling_memoization,
 };
 use oxc_str::{Ident, Str};
-
-// -----------------------------------------------------------------------
-// Constants
-// -----------------------------------------------------------------------
-
-const DEFAULT_ESLINT_SUPPRESSIONS: &[&str] =
-    &["react-hooks/exhaustive-deps", "react-hooks/rules-of-hooks"];
-
-/// Directives that opt a function into memoization
-const OPT_IN_DIRECTIVES: &[&str] = &["use forget", "use memo"];
+use react_compiler_core::program::{
+    Candidate, Compiled, FunctionPolicy, is_component_name, select_function,
+};
+use react_compiler_core::react_compiler_hir::environment::is_hook_name;
+use react_compiler_core::suppression::Suppressions;
 
 // -----------------------------------------------------------------------
 // Internal types
@@ -63,7 +54,6 @@ const OPT_IN_DIRECTIVES: &[&str] = &["use forget", "use memo"];
 ///
 /// `'a` is the arena lifetime of the discovered oxc function node.
 struct CompileSource<'b, 'a> {
-    kind: CompileSourceKind,
     original_kind: OriginalFnKind,
     fn_start: Option<u32>,
     fn_end: Option<u32>,
@@ -81,68 +71,6 @@ struct BodyDirective<'a> {
     span: Span,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CompileSourceKind {
-    Original,
-    Outlined,
-}
-
-// -----------------------------------------------------------------------
-// Directive helpers
-// -----------------------------------------------------------------------
-
-/// Check if any opt-in directive is present in the given directives.
-/// Returns the first matching directive value, or None.
-///
-/// Also checks for dynamic gating directives (`use memo if(...)`)
-fn try_find_directive_enabling_memoization<'a>(
-    directives: &[BodyDirective<'a>],
-    opts: &PluginOptions,
-) -> Result<Option<&'a str>, Diagnostics> {
-    // Check standard opt-in directives
-    let opt_in = directives.iter().find(|d| OPT_IN_DIRECTIVES.contains(&d.value.as_str()));
-    if let Some(directive) = opt_in {
-        return Ok(Some(directive.value.as_str()));
-    }
-
-    // Check dynamic gating directives
-    match find_directives_dynamic_gating(directives, opts) {
-        Ok(Some(result)) => Ok(Some(result.directive)),
-        Ok(None) => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-fn find_directives_dynamic_gating<'a>(
-    directives: &[BodyDirective<'a>],
-    opts: &PluginOptions,
-) -> Result<Option<react_compiler_core::options::DynamicGatingResult<'a>>, Diagnostics> {
-    let Some(config) = &opts.dynamic_gating else { return Ok(None) };
-    react_compiler_core::options::dynamic_gate(
-        directives.iter().map(|d| (d.value.as_str(), d.span)),
-        config,
-    )
-}
-
-// -----------------------------------------------------------------------
-// Name helpers
-// -----------------------------------------------------------------------
-
-/// Check if a string follows the React hook naming convention (use[A-Z0-9]...).
-fn is_hook_name(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    bytes.len() >= 4
-        && bytes[0] == b'u'
-        && bytes[1] == b's'
-        && bytes[2] == b'e'
-        && bytes.get(3).is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-}
-
-/// Check if a name looks like a React component (starts with uppercase letter).
-fn is_component_name(name: &str) -> bool {
-    name.as_bytes().first().is_some_and(|c| c.is_ascii_uppercase())
-}
-
 /// Check if an expression is a hook call (identifier with hook name, or
 /// member expression `PascalCase.useHook`).
 fn expr_is_hook(expr: &Expression) -> bool {
@@ -155,7 +83,7 @@ fn expr_is_hook(expr: &Expression) -> bool {
             }
             // Object must be a PascalCase identifier
             if let Expression::Identifier(obj) = &member.object {
-                obj.name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                is_component_name(&obj.name)
             } else {
                 false
             }
@@ -771,116 +699,6 @@ enum FnBody<'a> {
     Expression(&'a Expression<'a>),
 }
 
-// -----------------------------------------------------------------------
-// Function type detection
-// -----------------------------------------------------------------------
-
-/// Determine the React function type for a function, given the compilation mode
-/// and the function's name and context.
-///
-/// This is the Rust equivalent of `getReactFunctionType` in Program.ts.
-#[allow(clippy::too_many_arguments)]
-fn get_react_function_type(
-    name: Option<&str>,
-    params: &FormalParameters,
-    body: &FnBody,
-    body_directives: &[BodyDirective<'_>],
-    is_declaration: bool,
-    parent_callee_name: Option<&str>,
-    opts: &PluginOptions,
-    is_component_declaration: bool,
-    is_hook_declaration: bool,
-) -> Option<ReactFunctionType> {
-    // Check for opt-in directives in the function body
-    if let FnBody::Block(_) = body {
-        let opt_in = try_find_directive_enabling_memoization(body_directives, opts);
-        if let Ok(Some(_)) = opt_in {
-            // If there's an opt-in directive, use name heuristics but fall back to Other
-            return Some(
-                get_component_or_hook_like(name, params, body, parent_callee_name)
-                    .unwrap_or(ReactFunctionType::Other),
-            );
-        }
-    }
-
-    // Component and hook declarations are known components/hooks
-    // (Flow `component Foo() { ... }` and `hook useFoo() { ... }` syntax,
-    //  detected via __componentDeclaration / __hookDeclaration from the Hermes parser)
-    let component_syntax_type = if is_declaration {
-        if is_component_declaration {
-            Some(ReactFunctionType::Component)
-        } else if is_hook_declaration {
-            Some(ReactFunctionType::Hook)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    match opts.compilation_mode {
-        CompilationMode::Annotation => {
-            // opt-ins were checked above
-            None
-        }
-        CompilationMode::Infer => {
-            // Check if this is a component or hook-like function
-            component_syntax_type
-                .or_else(|| get_component_or_hook_like(name, params, body, parent_callee_name))
-        }
-        CompilationMode::Syntax => {
-            // In syntax mode, only compile declared components/hooks
-            component_syntax_type
-        }
-        CompilationMode::All => Some(
-            get_component_or_hook_like(name, params, body, parent_callee_name)
-                .unwrap_or(ReactFunctionType::Other),
-        ),
-    }
-}
-
-/// Determine if a function looks like a React component or hook based on
-/// naming conventions and code patterns.
-///
-/// Adapted from the ESLint rule at
-/// https://github.com/facebook/react/blob/main/packages/eslint-plugin-react-hooks/src/RulesOfHooks.js
-fn get_component_or_hook_like(
-    name: Option<&str>,
-    params: &FormalParameters,
-    body: &FnBody,
-    parent_callee_name: Option<&str>,
-) -> Option<ReactFunctionType> {
-    if let Some(fn_name) = name {
-        if is_component_name(fn_name) {
-            // Check if it actually looks like a component
-            let is_component = is_valid_component_params(params)
-                && calls_hooks_or_creates_jsx(params, body)
-                && !returns_non_node_fn(body);
-            return if is_component { Some(ReactFunctionType::Component) } else { None };
-        } else if is_hook_name(fn_name) {
-            // Hooks have hook invocations or JSX, but can take any # of arguments
-            return if calls_hooks_or_creates_jsx(params, body) {
-                Some(ReactFunctionType::Hook)
-            } else {
-                None
-            };
-        }
-    }
-
-    // For unnamed functions, check if they are forwardRef/memo callbacks
-    if let Some(callee_name) = parent_callee_name
-        && (callee_name == "forwardRef" || callee_name == "memo")
-    {
-        return if calls_hooks_or_creates_jsx(params, body) {
-            Some(ReactFunctionType::Component)
-        } else {
-            None
-        };
-    }
-
-    None
-}
-
 /// Extract the callee name from a CallExpression if it's a React API call
 /// (forwardRef, memo, React.forwardRef, React.memo).
 pub fn react_wrapper_callee_name<'ast>(callee: &Expression<'ast>) -> Option<&'ast str> {
@@ -948,10 +766,7 @@ fn try_compile_function<'a, const EMIT: bool>(
 ) -> Result<FunctionCompile<'a>, Diagnostics> {
     // Check for suppressions that affect this function before entering the pipeline.
     if let (Some(start), Some(end)) = (source.fn_start, source.fn_end) {
-        let affecting = filter_suppressions_that_affect_function(&context.suppressions, start, end);
-        if !affecting.is_empty() {
-            return Err(suppressions_to_diagnostics(&affecting, context.source_text));
-        }
+        context.suppressions.check(Span::new(start, end))?;
     }
 
     // Run the compilation pipeline directly on the oxc function node discovered
@@ -1003,7 +818,6 @@ fn outlined_compile_source<'b, 'a>(
 ) -> CompileSource<'b, 'a> {
     let span = function.span;
     CompileSource {
-        kind: CompileSourceKind::Outlined,
         original_kind: OriginalFnKind::FunctionDeclaration,
         fn_start: Some(span.start),
         fn_end: Some(span.end),
@@ -1098,7 +912,7 @@ fn compile_outlined_functions<'a, 'b, 'p, 's, const EMIT: bool>(
         let mut next_queue = Vec::new();
         for (index, result) in queue.into_iter().zip(results) {
             let nested = match result {
-                Ok(Some(mut compiled)) => {
+                Ok(Some(Compiled { output: mut compiled, .. })) => {
                     let nested = std::mem::take(&mut compiled.outlined);
                     let outlined = nodes[index].outlined.as_mut().unwrap();
                     outlined.fn_type = None;
@@ -1148,134 +962,25 @@ fn process_fn<'a, const EMIT: bool>(
     output_mode: CompilerOutputMode,
     template: &CompiledEnvironmentTemplate<'a>,
     context: &mut ProgramContext<'a>,
-    mut outcomes: Option<&mut Vec<FunctionCompilationOutcome>>,
-) -> Result<Option<CodegenFunction<'a>>, CompileResult<'a>> {
-    let diagnostic_span = Some(source.fn_node.diagnostic_span());
-    // Parse directives from the function body
-    let opt_in_result =
-        try_find_directive_enabling_memoization(&source.body_directives, &context.opts);
-    let opt_out = find_directive_disabling_memoization(
-        source.body_directives.iter().map(|directive| directive.value.as_str()),
-        context.opts.custom_opt_out_directives.as_deref(),
+    outcomes: Option<&mut Vec<FunctionCompilationOutcome>>,
+) -> Result<Option<Compiled<CodegenFunction<'a>>>, CompileResult<'a>> {
+    let mut policy = FunctionPolicy::new(
+        source.body_directives.iter().map(|d| (d.value.as_str(), d.span)),
+        &context.opts,
+        context.has_module_scope_opt_out,
     );
-
-    let explicit_opt_out = if context.has_module_scope_opt_out {
-        Some("Module opt-out directive")
-    } else if context.opts.ignore_use_no_forget {
-        None
-    } else {
-        opt_out
-    };
-    let mut report = |kind, reason: Option<&str>, memo_slots| {
-        if let Some(outcomes) = &mut outcomes
-            && let (Some(start), Some(end)) = (source.fn_start, source.fn_end)
-        {
-            outcomes.push(FunctionCompilationOutcome::new(
-                Span::new(start, end),
-                explicit_opt_out,
-                kind,
-                reason,
-                memo_slots,
-            ));
-        }
-    };
-
-    // If parsing opt-in directive fails, handle the error and skip
-    let opt_in = match opt_in_result {
-        Ok(d) => d,
-        Err(err) => {
-            report(
-                FunctionCompilationOutcomeKind::Bailout,
-                err.iter().next().map(|diagnostic| diagnostic.message.as_ref()),
-                None,
-            );
-            // Apply panic threshold logic (same as compilation errors)
-            if let Some(result) = handle_error(
-                &err,
-                diagnostic_span,
-                context.opts.panic_threshold,
-                &mut context.diagnostics,
-            ) {
-                return Err(result);
-            }
-            return Ok(None);
-        }
-    };
-
-    // Attempt compilation
-    let compile_result =
-        try_compile_function::<EMIT>(ast, source, scope, output_mode, template, context);
-
-    match compile_result {
-        Err(err) => {
-            report(
-                FunctionCompilationOutcomeKind::Bailout,
-                err.iter().next().map(|diagnostic| diagnostic.message.as_ref()),
-                None,
-            );
-            if opt_out.is_some() {
-                // If there's an opt-out, just log the error (don't escalate)
-                log_error(&err, diagnostic_span, &mut context.diagnostics);
-            } else {
-                // Apply panic threshold logic
-                if let Some(result) = handle_error(
-                    &err,
-                    diagnostic_span,
-                    context.opts.panic_threshold,
-                    &mut context.diagnostics,
-                ) {
-                    return Err(result);
-                }
-            }
-            Ok(None)
-        }
-        Ok(FunctionCompile::Skipped(reason)) => {
-            report(FunctionCompilationOutcomeKind::Skipped, Some(reason), None);
-            Ok(None)
-        }
-        Ok(FunctionCompile::Analyzed) => {
-            report(FunctionCompilationOutcomeKind::Analyzed, None, None);
-            Ok(None)
-        }
-        Ok(FunctionCompile::Compiled(codegen_fn)) => {
-            // Functions opted out via directive are skipped; nothing to emit.
-            if !context.opts.ignore_use_no_forget && opt_out.is_some() {
-                report(FunctionCompilationOutcomeKind::OptedOut, opt_out, None);
-                // Do NOT register the memo cache import here — it is registered in
-                // apply_compiled_functions() only for functions actually applied.
-                return Ok(None);
-            }
-
-            // Check module scope opt-out
-            if context.has_module_scope_opt_out {
-                report(FunctionCompilationOutcomeKind::OptedOut, None, None);
-                return Ok(None);
-            }
-
-            // Check output mode — lint mode doesn't apply compiled functions
-            if output_mode == CompilerOutputMode::Lint {
-                report(FunctionCompilationOutcomeKind::Analyzed, None, None);
-                return Ok(None);
-            }
-
-            // Check annotation mode
-            if context.opts.compilation_mode == CompilationMode::Annotation && opt_in.is_none() {
-                report(
-                    FunctionCompilationOutcomeKind::Skipped,
-                    Some("Missing opt-in directive"),
-                    None,
-                );
-                return Ok(None);
-            }
-
-            report(
-                FunctionCompilationOutcomeKind::Compiled,
-                None,
-                Some(codegen_fn.memo_slots_used),
-            );
-            Ok(Some(codegen_fn))
-        }
-    }
+    let result = policy
+        .run(|| try_compile_function::<EMIT>(ast, source, scope, output_mode, template, context));
+    policy
+        .finish(
+            result,
+            source.fn_start.zip(source.fn_end).map(|(start, end)| Span::new(start, end)),
+            || source.fn_node.diagnostic_span(),
+            &mut context.diagnostics,
+            outcomes,
+            |f| f.memo_slots_used,
+        )
+        .map_err(|_| CompileResult::Fatal { diagnostics: std::mem::take(&mut context.diagnostics) })
 }
 
 // -----------------------------------------------------------------------
@@ -1336,23 +1041,22 @@ fn try_make_compile_source<'b, 'a>(
         return None;
     }
 
-    let fn_type = get_react_function_type(
+    let fn_type = select_function(
+        opts.compilation_mode,
+        opts.dynamic_gating.as_ref(),
+        body_directives.iter().map(|d| (d.value.as_str(), d.span)),
         name,
-        params,
-        &body,
-        &body_directives,
-        // Flow `component`/`hook` declaration syntax never appears in the oxc AST.
-        false,
-        parent_callee_name,
-        opts,
-        false,
-        false,
+        matches!(parent_callee_name, Some("memo" | "forwardRef")),
+        |candidate| {
+            (candidate != Candidate::Component || is_valid_component_params(params))
+                && calls_hooks_or_creates_jsx(params, &body)
+                && (candidate != Candidate::Component || !returns_non_node_fn(&body))
+        },
     )?;
 
     already_compiled.insert(fn_scope_id);
 
     Some(CompileSource {
-        kind: CompileSourceKind::Original,
         original_kind,
         fn_start: Some(span.start),
         fn_end: Some(span.end),
@@ -2185,7 +1889,7 @@ fn is_wrapper_callee(nodes: &AstNodes, node_id: NodeId) -> bool {
 }
 
 struct CompiledFunction<'a, 'b, 'p, 's> {
-    kind: CompileSourceKind,
+    gating: Option<GatingConfig>,
     source: &'s CompileSource<'b, 'p>,
     codegen_fn: CodegenFunction<'a>,
 }
@@ -3267,35 +2971,19 @@ pub fn compile_program<'a, const EMIT: bool>(
     // Compute output mode once, up front
     let output_mode = CompilerOutputMode::from_opts(&options);
 
-    // Move `options.environment` out in O(1) so `CompiledEnvironmentTemplate`
-    // builds shared registries once per file without cloning `PluginOptions` or
-    // `EnvironmentConfig` per function.
+    let source_text = program.source_text;
+    let suppressions = Suppressions::collect(
+        &options,
+        program
+            .comments
+            .iter()
+            .map(|comment| (comment.span, comment.content_span().source_text(source_text))),
+        |text| text,
+    );
+    // Share one set of registries across the file without cloning the config.
     let env_config = std::mem::take(&mut options.environment);
     let template = CompiledEnvironmentTemplate::for_file(env_config, allocator, queue.len() >= 4);
     let active_env_config = template.config();
-
-    // Don't check for ESLint suppressions if both validations are enabled: the
-    // compiler then validates what the suppressed React rules would have.
-    // Ported from upstream `main`: `compiler/crates/react_compiler/src/entrypoint/program.rs`
-    // (react@03e775554a, #36173), which ports `Entrypoint/Program.ts` from
-    // react@fca172e3f3 (#35184, "Ignore ESLint suppressions when ValidateMemoDeps enabled").
-    let validate_exhaustive = active_env_config.validate_exhaustive_memoization_dependencies;
-    let validate_hooks = active_env_config.validate_hooks_usage;
-    let comments = &program.comments;
-    let source_text = program.source_text;
-    let flow_suppressions = options.flow_suppressions;
-    let suppressions = if validate_exhaustive && validate_hooks {
-        find_program_suppressions::<&str>(comments, source_text, &[], flow_suppressions)
-    } else if let Some(eslint_rules) = options.eslint_suppression_rules.as_deref() {
-        find_program_suppressions(comments, source_text, eslint_rules, flow_suppressions)
-    } else {
-        find_program_suppressions(
-            comments,
-            source_text,
-            DEFAULT_ESLINT_SUPPRESSIONS,
-            flow_suppressions,
-        )
-    };
 
     // Check for module-scope opt-out directive
     let has_module_scope_opt_out = find_directive_disabling_memoization(
@@ -3390,8 +3078,8 @@ pub fn compile_program<'a, const EMIT: bool>(
             &mut context,
             outcomes.as_deref_mut(),
         ) {
-            Ok(Some(codegen_fn)) => {
-                compiled_fns.push(CompiledFunction { kind: source.kind, source, codegen_fn });
+            Ok(Some(Compiled { output: codegen_fn, gate })) => {
+                compiled_fns.push(CompiledFunction { gating: gate, source, codegen_fn });
             }
             Ok(None) => {
                 // Function was skipped or lint-only
@@ -3440,16 +3128,7 @@ pub fn compile_program<'a, const EMIT: bool>(
     let replacements: Vec<OxcReplacement<'a>> = compiled_fns
         .into_iter()
         .map(|cf| {
-            let gating = if cf.kind == CompileSourceKind::Original {
-                let dynamic_gating =
-                    find_directives_dynamic_gating(&cf.source.body_directives, &context.opts)
-                        .ok()
-                        .flatten()
-                        .map(|r| r.gating);
-                dynamic_gating.or_else(|| context.opts.gating.clone())
-            } else {
-                None
-            };
+            let gating = cf.gating;
             let referenced_before_declaration = if gating.is_some() {
                 has_any_gating = true;
                 matches!(&cf.source.fn_node,

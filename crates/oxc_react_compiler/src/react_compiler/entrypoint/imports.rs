@@ -15,8 +15,8 @@ use crate::scope::ScopeResolver;
 
 use oxc_diagnostics::Diagnostics;
 
-use super::suppression::SuppressionRange;
 use crate::options::PluginOptions;
+use react_compiler_core::suppression::Suppressions;
 
 /// An import specifier tracked by ProgramContext.
 /// Corresponds to NonLocalImportSpecifier in the TS compiler.
@@ -35,7 +35,7 @@ pub struct ProgramContext<'a> {
     pub source_hash: Option<&'a str>,
     pub opts: PluginOptions,
 
-    pub suppressions: Vec<SuppressionRange>,
+    pub suppressions: Suppressions<&'a str>,
     pub has_module_scope_opt_out: bool,
     /// Diagnostics (errors/warnings) accumulated during compilation. Fatality is
     /// decided separately by `panicThreshold`.
@@ -57,7 +57,7 @@ impl<'a> ProgramContext<'a> {
         allocator: &'a Allocator,
         source_text: &'a str,
         opts: PluginOptions,
-        suppressions: Vec<SuppressionRange>,
+        suppressions: Suppressions<&'a str>,
         has_module_scope_opt_out: bool,
     ) -> Self {
         Self {

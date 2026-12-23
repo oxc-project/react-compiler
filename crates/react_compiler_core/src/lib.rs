@@ -4,6 +4,7 @@ pub mod codegen;
 pub mod diagnostics;
 pub mod options;
 pub mod pipeline;
+pub mod program;
 pub mod react_compiler_hir;
 pub mod react_compiler_inference;
 pub mod react_compiler_lowering;

@@ -22,7 +22,6 @@ experimental_frontend = []
 
 [dependencies]
 cow-utils = { workspace = true }
-memchr = { workspace = true }
 react_compiler_core = { workspace = true }
 oxc_allocator = { workspace = true }
 oxc_ast = { workspace = true }

@@ -1,15 +1,12 @@
 //! Component and hook discovery for JavaScript and TypeScript. In particular, the second
 //! parameter of an ordinary function must not be treated as a forwarded ref.
 use super::functions::Root;
-use react_compiler_core::react_compiler_hir::{
-    ReactFunctionType as Kind, environment::is_hook_name,
+use react_compiler_core::{
+    program::{Candidate, is_component_name},
+    react_compiler_hir::environment::is_hook_name,
 };
 use swc_ecma_ast as js;
 use swc_ecma_visit::{Visit, VisitWith};
-
-fn upper(name: &str) -> bool {
-    name.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
-}
 
 fn valid_params<'a>(mut params: impl ExactSizeIterator<Item = &'a js::Pat>) -> bool {
     if params.len() > 2 || params.next().is_some_and(|p| !valid_props(p)) {
@@ -60,15 +57,7 @@ fn non_node(value: &js::Expr) -> bool {
     )
 }
 
-pub fn kind(root: Root<'_>, inferred: Option<&str>, wrapper: bool) -> Kind {
-    let name = match root {
-        Root::Declaration(_, id) => id.map(|i| i.sym.as_ref()),
-        _ => inferred,
-    };
-    let hook = name.is_some_and(is_hook_name);
-    if !hook && !wrapper && !name.is_some_and(upper) {
-        return Kind::Other;
-    }
+pub fn inspect_candidate(root: Root<'_>, candidate: Candidate) -> bool {
     let mut body = Body::default();
     let valid = match root {
         Root::Arrow(a) => {
@@ -81,15 +70,7 @@ pub fn kind(root: Root<'_>, inferred: Option<&str>, wrapper: bool) -> Kind {
         Root::Expression(js::FnExpr { function: f, .. }) => inspect(f, &mut body),
         Root::Declaration(f, _) => inspect(f, &mut body),
     };
-    if !body.react {
-        Kind::Other
-    } else if hook {
-        Kind::Hook
-    } else if wrapper || (valid && !body.non_node) {
-        Kind::Component
-    } else {
-        Kind::Other
-    }
+    body.react && (candidate != Candidate::Component || (valid && !body.non_node))
 }
 
 fn inspect(f: &js::Function, body: &mut Body) -> bool {
@@ -119,7 +100,7 @@ impl Visit for Body {
     }
     fn visit_call_expr(&mut self, call: &js::CallExpr) {
         if let js::Callee::Expr(expr) = &call.callee {
-            self.react |= callee(expr, is_hook_name, upper);
+            self.react |= callee(expr, is_hook_name, is_component_name);
         }
         if !self.react {
             call.visit_children_with(self);

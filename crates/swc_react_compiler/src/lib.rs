@@ -214,20 +214,22 @@ impl<
             return;
         }
         let kind = if let Some(mode) = self.settings.mode {
-            let kind = discovery::kind(root, name, wrapper);
-            if mode != CompilationMode::All
-                && (mode != CompilationMode::Infer || kind == ReactFunctionType::Other)
-                && !root.directives().any(|d| matches!(d, "use memo" | "use forget"))
-                && !self
-                    .settings
-                    .dynamic
-                    .as_ref()
-                    .is_some_and(|cfg| matches!(root.gate(self.base, cfg), Ok(Some(_))))
-            {
+            let name = match root {
+                Root::Declaration(_, id) => id.map(|i| i.sym.as_ref()),
+                _ => name,
+            };
+            let Some(kind) = react_compiler_core::program::select_function(
+                mode,
+                self.settings.dynamic.as_ref(),
+                root.directives(self.base),
+                name,
+                wrapper,
+                |candidate| discovery::inspect_candidate(root, candidate),
+            ) else {
                 // An unselected function may still contain a component or hook.
                 self.nested(root);
                 return;
-            }
+            };
             kind
         } else {
             ReactFunctionType::Component

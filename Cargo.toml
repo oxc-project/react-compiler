@@ -166,7 +166,6 @@ indexmap = "2"
 insta = "1.48.0"
 hmac-sha256 = "1.1.15"
 lazy-regex = "3.6.0"
-memchr = "2.8.2"
 mimalloc-safe = "0.2.0"
 napi = { version = "3" }
 napi-build = "2"

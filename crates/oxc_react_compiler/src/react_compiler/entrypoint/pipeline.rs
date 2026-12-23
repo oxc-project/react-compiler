@@ -48,11 +48,7 @@ pub fn compile_fn<'a, const EMIT: bool>(
 ) -> Result<FunctionCompile<'a>, Diagnostics> {
     let mut env = Environment::from_template(ast.allocator(), template);
     env.fn_type = fn_type;
-    env.output_mode = match mode {
-        CompilerOutputMode::Ssr => OutputMode::Ssr,
-        CompilerOutputMode::Client => OutputMode::Client,
-        CompilerOutputMode::Lint => OutputMode::Lint,
-    };
+    env.output_mode = mode.into();
     env.instrument_fn_name = context.instrument_fn_name;
     env.instrument_gating_name = context.instrument_gating_name;
     env.hook_guard_name = context.hook_guard_name;

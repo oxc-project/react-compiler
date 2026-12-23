@@ -1,71 +1,24 @@
 //! SWC stores comments separately from the syntax tree, keyed by absolute
 //! byte positions. Restrict every operation to the current source file.
-use oxc_diagnostics::Diagnostics;
-use react_compiler_core::{
-    options::PluginOptions,
-    suppression::{
-        SuppressionSource, matches_eslint_disable, matches_eslint_disable_next_line,
-        matches_flow_suppression,
-    },
-};
-use swc_common::{
-    BytePos, Span,
-    comments::{Comment, SingleThreadedComments},
-};
+use react_compiler_core::{options::PluginOptions, suppression::Suppressions};
+use swc_common::{BytePos, Span, comments::SingleThreadedComments};
 
-#[derive(Default)]
-pub struct Suppressions(Vec<(Comment, SuppressionSource, bool)>);
-
-impl Suppressions {
-    pub fn collect(
-        comments: Option<&SingleThreadedComments>,
-        base: BytePos,
-        len: usize,
-        options: &PluginOptions,
-    ) -> Self {
-        let Some(comments) = comments else { return Self::default() };
-        let env = &options.environment;
-        let rules = if env.validate_hooks_usage && env.validate_exhaustive_memoization_dependencies
-        {
-            Vec::new()
-        } else {
-            options.eslint_suppression_rules.as_ref().map_or_else(
-                || vec!["react-hooks/exhaustive-deps", "react-hooks/rules-of-hooks"],
-                |rules| rules.iter().map(String::as_str).collect(),
-            )
-        };
-        let (leading, trailing) = comments.borrow_all();
-        let mut found = Vec::new();
-        for comment in leading.values().chain(trailing.values()).flatten() {
-            if comment.span.lo < base || comment.span.hi.0 > base.0 + len as u32 {
-                continue;
-            }
-            let text = comment.text.trim();
-            if matches_eslint_disable_next_line(text, &rules) {
-                found.push((comment.clone(), SuppressionSource::Eslint, false));
-            } else if matches_eslint_disable(text, &rules) {
-                found.push((comment.clone(), SuppressionSource::Eslint, true));
-            } else if options.flow_suppressions && matches_flow_suppression(text) {
-                found.push((comment.clone(), SuppressionSource::Flow, false));
-            }
-        }
-        found.sort_by_key(|(c, ..)| c.span.lo);
-        Self(found)
-    }
-
-    pub fn check(&self, root: Span, base: BytePos) -> Result<(), Diagnostics> {
-        let mut errors = Diagnostics::new();
-        for (comment, source, open) in &self.0 {
+pub fn suppressions(
+    comments: Option<&SingleThreadedComments>,
+    base: BytePos,
+    len: usize,
+    options: &PluginOptions,
+) -> Suppressions<String> {
+    let store = comments.map(SingleThreadedComments::borrow_all);
+    let comments = store
+        .iter()
+        .flat_map(|(leading, trailing)| leading.values().chain(trailing.values()).flatten())
+        .filter_map(|comment| {
             let span = comment.span;
-            if *open || (span.lo > root.lo && span.hi < root.hi) {
-                errors.push(source.diagnostic(
-                    comment.text.trim(),
-                    oxc_span::Span::new(span.lo.0 - base.0, span.hi.0 - base.0),
-                ));
-            }
-        }
-        if errors.is_empty() { Ok(()) } else { Err(errors) }
-    }
+            (span.lo >= base && span.hi.0 <= base.0 + len as u32)
+                .then(|| (super::syntax::span(&span, base.0), comment.text.as_ref()))
+        });
+    Suppressions::collect(options, comments, str::to_owned)
 }
 
 // Reattach comments whose original statements were folded away. Avoid
