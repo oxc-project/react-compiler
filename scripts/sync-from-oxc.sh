@@ -42,6 +42,7 @@ if [ "$n" -gt 0 ]; then
   git -C "$ROOT" am --3way --keep-cr "$PATCHES"/*.patch
 fi
 
+align_compiler_versions "$ROOT"
 echo "$TO" > "$ROOT/oxc-version"
 sed -i.bak -E "s/rev = \"[0-9a-f]{40}\"/rev = \"$TO\"/" "$ROOT/Cargo.toml" && rm "$ROOT/Cargo.toml.bak"
 if ! (cd "$ROOT" && cargo metadata --format-version 1 > /dev/null); then
@@ -51,9 +52,11 @@ The synced commits were applied, but cargo could not resolve the workspace.
 If a dependency was added in oxc, copy its entry from oxc's root Cargo.toml into
 [workspace.dependencies] here, then finish with:
 
-  git commit -m "chore: bump oxc to ${TO:0:10}" -- oxc-version Cargo.toml Cargo.lock
+  git commit -m "chore: bump oxc to ${TO:0:10}" -m "$FROM_OXC_TRAILER: $TO" -- oxc-version Cargo.toml Cargo.lock crates/{react_compiler_core,swc_react_compiler}/Cargo.toml
 MSG
   exit 1
 fi
-git -C "$ROOT" commit --quiet -m "chore: bump oxc to ${TO:0:10}" -- oxc-version Cargo.toml Cargo.lock
+# The bump can touch the mirrored core, so mark it as imported as well.
+git -C "$ROOT" commit --quiet -m "chore: bump oxc to ${TO:0:10}" -m "$FROM_OXC_TRAILER: $TO" -- \
+  oxc-version Cargo.toml Cargo.lock crates/{react_compiler_core,swc_react_compiler}/Cargo.toml
 echo "Synced $n commit(s) from oxc ${FROM:0:10}..${TO:0:10}"

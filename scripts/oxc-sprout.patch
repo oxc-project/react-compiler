@@ -1,0 +1,55 @@
+diff --git a/tasks/sprout/Cargo.toml b/tasks/sprout/Cargo.toml
+index 64c5a5da54..ba2bf9b5ea 100644
+--- a/tasks/sprout/Cargo.toml
++++ b/tasks/sprout/Cargo.toml
+@@ -9,8 +9,4 @@ publish = false
+ description = "Runtime conformance checks for React Compiler fixtures"
+
+-# These imports live in the shared fixture module outside this crate's source tree.
+-[package.metadata.cargo-shear]
+-ignored = ["convert_case", "oxc_span"]
+-
+ [lints]
+ workspace = true
+@@ -27,6 +23,5 @@ oxc_parser = { workspace = true }
+ oxc_react_compiler = { workspace = true }
+ oxc_semantic = { workspace = true }
+-oxc_span = { workspace = true }
+-convert_case = { workspace = true }
++react_compiler_test_support = { workspace = true }
+ serde = { workspace = true, features = ["derive"] }
+ serde_json = { workspace = true }
+diff --git a/tasks/sprout/src/compiler-runtime.ts b/tasks/sprout/src/compiler-runtime.ts
+index 5dc1051efc..5665d17a62 100644
+--- a/tasks/sprout/src/compiler-runtime.ts
++++ b/tasks/sprout/src/compiler-runtime.ts
+@@ -393,5 +393,3 @@ export function $structuralCheck(
+
+ // Fixture instrumentation is always enabled, matching the test feature gate.
+-export function shouldInstrument(): boolean {
+-  return true;
+-}
++export const shouldInstrument = true;
+diff --git a/tasks/sprout/src/evaluator.ts b/tasks/sprout/src/evaluator.ts
+index fc15c456e8..a9a9706908 100644
+--- a/tasks/sprout/src/evaluator.ts
++++ b/tasks/sprout/src/evaluator.ts
+@@ -49,4 +49,6 @@ const { window: testWindow } = new JSDOM(undefined);
+ (globalThis as any).React = React;
+ (globalThis as any).render = render;
++// The instrumentation pragma uses DEV as its global feature flag.
++(globalThis as any).DEV = true;
+ initFbt();
+
+diff --git a/tasks/sprout/src/main.rs b/tasks/sprout/src/main.rs
+index f977781693..bcf9c1c0a1 100644
+--- a/tasks/sprout/src/main.rs
++++ b/tasks/sprout/src/main.rs
+@@ -10,6 +10,5 @@ use oxc_semantic::SemanticBuilder;
+ use serde::{Deserialize, Serialize};
+
+-#[path = "../../../crates/oxc_react_compiler/tests/common/mod.rs"]
+-mod fixture;
++use react_compiler_test_support::fixture;
+
+ #[derive(Deserialize, Serialize)]

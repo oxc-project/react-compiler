@@ -73,9 +73,28 @@ if ! grep -q '^react_compiler_test_support =' "$SYNC_DIR/Cargo.toml"; then
     "$SYNC_DIR/Cargo.toml" > "$PATCHES/Cargo.toml"
   cp "$PATCHES/Cargo.toml" "$SYNC_DIR/Cargo.toml"
 fi
-if ! git -C "$SYNC_DIR" diff --quiet -- Cargo.toml; then
-  (cd "$SYNC_DIR" && cargo tree -p oxc_react_compiler --depth 0)
-  git -C "$SYNC_DIR" commit --quiet -m "chore: register React compiler workspace dependencies" -- Cargo.toml Cargo.lock
+align_compiler_versions "$SYNC_DIR"
+workspace_files=(Cargo.toml Cargo.lock crates/react_compiler_core/Cargo.toml)
+guide=crates/oxc_react_compiler/AGENTS.md
+if [ -f "$SYNC_DIR/$guide" ] && grep -qF 'tests/common/mod.rs' "$SYNC_DIR/$guide"; then
+  sed 's|tests/common/mod.rs|../react_compiler_test_support/src/fixture.rs|g' "$SYNC_DIR/$guide" > "$PATCHES/guide"
+  cp "$PATCHES/guide" "$SYNC_DIR/$guide"
+  workspace_files+=("$guide")
+fi
+
+# Older OXC checkouts build Sprout by including the fixture parser directly
+# from the OXC tests. Migrate only that layout, leaving newer hosts alone.
+sprout=tasks/sprout
+if [ -f "$SYNC_DIR/$sprout/src/main.rs" ] &&
+  grep -qF 'crates/oxc_react_compiler/tests/common/mod.rs' "$SYNC_DIR/$sprout/src/main.rs"; then
+  git -C "$SYNC_DIR" apply "$ROOT/scripts/oxc-sprout.patch"
+  workspace_files+=("$sprout/Cargo.toml" "$sprout/src/main.rs" "$sprout/src/compiler-runtime.ts" "$sprout/src/evaluator.ts")
+fi
+
+# A mirrored crate can also change dependencies without touching the root manifest.
+(cd "$SYNC_DIR" && cargo tree -p oxc_react_compiler --depth 0)
+if ! git -C "$SYNC_DIR" diff --quiet -- "${workspace_files[@]}"; then
+  git -C "$SYNC_DIR" commit --quiet -m "chore: integrate React compiler workspace and fixtures" -- "${workspace_files[@]}"
 fi
 
 cat <<MSG

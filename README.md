@@ -52,6 +52,9 @@ describes marks, comments and downstream passes.
 
 Syncing uses a dedicated oxc git worktree at `../oxc-sync`, which is created on first use from
 `../oxc` (override with `OXC_DIR` / `OXC_SYNC_DIR`). Your main oxc checkout is never touched.
+Both directions use the version of `oxc_react_compiler` in the destination after replay
+for the core package and its workspace dependency. Imports also align the SWC package.
+Each workspace keeps its own compiler `AGENTS.md` instructions.
 
 ### oxc → here
 
@@ -74,6 +77,11 @@ This replays this repo's commits to the mirrored crates since the last sync (fou
 the newest oxc commit titled `... sync from react-compiler@<sha>`) onto a new branch in
 `../oxc-sync`. Commits that came from oxc are skipped. Build and test there, then open an oxc PR
 titled `chore(react_compiler): sync from react-compiler@<sha>` as printed by the script.
+
+On older oxc checkouts where Sprout includes `tests/common/mod.rs` directly, the first
+export switches it to `react_compiler_test_support` and updates its runtime instrumentation
+flags. Check the migrated bridge with `cargo build --locked -p oxc_sprout` and
+`node tasks/sprout/src/runner.ts` in the oxc worktree.
 
 ### Building against a local oxc
 
