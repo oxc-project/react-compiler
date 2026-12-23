@@ -41,8 +41,12 @@ const EARLY_RETURN_SENTINEL: &str = "react.early_return_sentinel";
 
 /// Propagate early return semantics through reactive scopes.
 /// TS: `propagateEarlyReturns`
-pub fn propagate_early_returns<'a>(func: &mut ReactiveFunction<'a>, env: &mut Environment<'a>) {
-    let mut transform = Transform { env };
+pub fn propagate_early_returns<'a>(
+    func: &mut ReactiveFunction<'a>,
+    env: &mut Environment<'a>,
+    is_symbol_shadowed: bool,
+) {
+    let mut transform = Transform { env, is_symbol_shadowed };
     let mut state = State { within_reactive_scope: false, early_return_value: None };
     // The TS version doesn't produce errors from this pass, so we ignore the Result.
     let _ = transform_reactive_function(func, &mut transform, &mut state);
@@ -71,6 +75,7 @@ struct State {
 /// TS: `class Transform extends ReactiveFunctionTransform<State>`
 struct Transform<'a, 'e> {
     env: &'e mut Environment<'a>,
+    is_symbol_shadowed: bool,
 }
 
 impl<'a, 'e> ReactiveFunctionTransform<'a> for Transform<'a, 'e> {
@@ -102,7 +107,12 @@ impl<'a, 'e> ReactiveFunctionTransform<'a> for Transform<'a, 'e> {
         if let Some(early_return_value) = inner_state.early_return_value {
             if !parent_state.within_reactive_scope {
                 // This is the outermost scope wrapping an early return
-                apply_early_return_to_scope(scope_block, self.env, &early_return_value);
+                apply_early_return_to_scope(
+                    scope_block,
+                    self.env,
+                    &early_return_value,
+                    self.is_symbol_shadowed,
+                );
             } else {
                 // Not outermost — bubble up
                 parent_state.early_return_value = Some(early_return_value);
@@ -188,6 +198,7 @@ fn apply_early_return_to_scope<'a>(
     scope_block: &mut ReactiveScopeBlock<'a>,
     env: &mut Environment<'a>,
     early_return: &EarlyReturnInfo,
+    is_symbol_shadowed: bool,
 ) {
     let scope_id = scope_block.scope;
 
@@ -209,23 +220,27 @@ fn apply_early_return_to_scope<'a>(
     let symbol_temp = create_generated_temporary_place_id(env);
     let for_temp = create_generated_temporary_place_id(env);
     let arg_temp = create_generated_temporary_place_id(env);
+    let global_temp =
+        if is_symbol_shadowed { create_generated_temporary_place_id(env) } else { symbol_temp };
 
     let alloc = env.allocator;
     let original_instructions = replace(&mut scope_block.instructions, ArenaVec::new_in(&alloc));
 
     scope_block.instructions = ArenaVec::from_iter_in(
         [
-            // LoadGlobal Symbol
+            // LoadGlobal Symbol (or globalThis when `Symbol` is shadowed)
             ReactiveStatement::Instruction(ReactiveInstruction {
                 id: EvaluationOrder::UNSET,
                 lvalue: Some(Place {
-                    identifier: symbol_temp,
+                    identifier: global_temp,
                     effect: Effect::Unknown,
                     reactive: false,
                     span: None, // GeneratedSource
                 }),
                 value: ReactiveValue::Instruction(InstructionValue::LoadGlobal {
-                    binding: NonLocalBinding::Global { name: Ident::from("Symbol") },
+                    binding: NonLocalBinding::Global {
+                        name: Ident::from(if is_symbol_shadowed { "globalThis" } else { "Symbol" }),
+                    },
                     span: None,
                 }),
                 span: None,
@@ -343,6 +358,34 @@ fn apply_early_return_to_scope<'a>(
         ],
         &alloc,
     );
+    if is_symbol_shadowed {
+        // PropertyLoad globalThis.Symbol
+        scope_block.instructions.insert(
+            1,
+            ReactiveStatement::Instruction(ReactiveInstruction {
+                id: EvaluationOrder::UNSET,
+                lvalue: Some(Place {
+                    identifier: symbol_temp,
+                    effect: Effect::Unknown,
+                    reactive: false,
+                    span: None, // GeneratedSource
+                }),
+                value: ReactiveValue::Instruction(InstructionValue::PropertyLoad {
+                    object: Place {
+                        identifier: global_temp,
+                        effect: Effect::Unknown,
+                        reactive: false,
+                        span: None, // GeneratedSource
+                    },
+                    property: PropertyLiteral::String(Ident::from("Symbol")),
+                    computed: false,
+                    property_span: None,
+                    span: None,
+                }),
+                span: None,
+            }),
+        );
+    }
 }
 
 // =============================================================================

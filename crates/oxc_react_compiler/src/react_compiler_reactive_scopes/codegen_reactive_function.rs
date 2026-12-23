@@ -62,6 +62,7 @@ const SINGLE_CHILD_FBT_TAGS: &[&str] = &["fbt:param", "fbs:param"];
 /// Top-level entry point: produces an oxc-shaped
 /// [`crate::react_compiler::entrypoint::compile_result::CodegenFunction`] from a
 /// reactive function, building oxc AST directly via [`oxc_ast::builder::AstBuilder`].
+#[allow(clippy::too_many_arguments)]
 pub fn codegen_function<'a: 'ir, 'ir>(
     ast: &oxc_ast::builder::AstBuilder<'a>,
     func: &ReactiveFunction<'ir>,
@@ -70,10 +71,21 @@ pub fn codegen_function<'a: 'ir, 'ir>(
     unique_identifiers: IdentHashSet<'ir>,
     fbt_operands: FxHashSet<IdentifierId>,
     opts: &PluginOptions,
+    is_symbol_shadowed: bool,
 ) -> Result<crate::react_compiler::entrypoint::compile_result::CodegenFunction<'a>, OxcDiagnostic> {
-    codegen_function_impl(ast, func, env, scope, unique_identifiers, &fbt_operands, opts)
+    codegen_function_impl(
+        ast,
+        func,
+        env,
+        scope,
+        unique_identifiers,
+        &fbt_operands,
+        opts,
+        is_symbol_shadowed,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn codegen_function_impl<'a: 'ir, 'ir>(
     ast: &oxc_ast::builder::AstBuilder<'a>,
     func: &ReactiveFunction<'ir>,
@@ -82,6 +94,7 @@ fn codegen_function_impl<'a: 'ir, 'ir>(
     unique_identifiers: IdentHashSet<'ir>,
     fbt_operands: &FxHashSet<IdentifierId>,
     opts: &PluginOptions,
+    is_symbol_shadowed: bool,
 ) -> Result<crate::react_compiler::entrypoint::compile_result::CodegenFunction<'a>, OxcDiagnostic> {
     use oxc_span::SPAN;
 
@@ -106,6 +119,7 @@ fn codegen_function_impl<'a: 'ir, 'ir>(
         fbt_operands,
         closure_outline_plan,
         temp_def_uses,
+        is_symbol_shadowed,
     );
 
     let mut compiled = ox_codegen_reactive_function(&mut cx, func)?;
@@ -187,7 +201,8 @@ fn codegen_function_impl<'a: 'ir, 'ir>(
     let outlined_closures = std::mem::take(&mut cx.outlined_closures);
     drop(cx);
 
-    let mut outlined = ox_codegen_outlined(ast, env, scope, fbt_operands, opts)?;
+    let mut outlined =
+        ox_codegen_outlined(ast, env, scope, fbt_operands, opts, is_symbol_shadowed)?;
     outlined.extend(outlined_closures);
 
     Ok(OxcCodegenFunction {
@@ -212,6 +227,7 @@ fn ox_codegen_outlined<'a: 'ir, 'ir>(
     scope: &ScopeResolver<'_>,
     fbt_operands: &FxHashSet<IdentifierId>,
     opts: &PluginOptions,
+    is_symbol_shadowed: bool,
 ) -> Result<
     Vec<crate::react_compiler::entrypoint::compile_result::OutlinedFunction<'a>>,
     OxcDiagnostic,
@@ -236,6 +252,7 @@ fn ox_codegen_outlined<'a: 'ir, 'ir>(
             identifiers,
             fbt_operands,
             opts,
+            is_symbol_shadowed,
         )?;
         outlined.push(OxcOutlinedFunction { func, fn_type: entry.fn_type });
     }
@@ -775,9 +792,11 @@ struct OxcContext<'a, 'ir, 'env> {
     synthesized_names: IdentHashMap<'ir, Ident<'ir>>,
     closure_outline_plan: ClosureOutlinePlan,
     outlined_closures: Vec<crate::react_compiler::entrypoint::compile_result::OutlinedFunction<'a>>,
+    is_symbol_shadowed: bool,
 }
 
 impl<'a, 'ir, 'env> OxcContext<'a, 'ir, 'env> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         ast: oxc_ast::builder::AstBuilder<'a>,
         env: &'env mut Environment<'ir>,
@@ -786,6 +805,7 @@ impl<'a, 'ir, 'env> OxcContext<'a, 'ir, 'env> {
         fbt_operands: &'env FxHashSet<IdentifierId>,
         closure_outline_plan: ClosureOutlinePlan,
         temp_def_uses: Vec<u8>,
+        is_symbol_shadowed: bool,
     ) -> Self {
         OxcContext {
             ast,
@@ -806,6 +826,7 @@ impl<'a, 'ir, 'env> OxcContext<'a, 'ir, 'env> {
             synthesized_names: IdentHashMap::default(),
             closure_outline_plan,
             outlined_closures: Vec::new(),
+            is_symbol_shadowed,
         }
     }
 
@@ -992,15 +1013,28 @@ fn ox_reemit_ts_enum_declaration<'a>(
     cloned
 }
 
-/// Build `Symbol.for("<name>")`.
+/// Build `Symbol.for("<name>")`, or `globalThis.Symbol.for("<name>")` when a
+/// local `Symbol` binding would shadow the global.
 fn ox_symbol_for<'a>(
     ast: &oxc_ast::builder::AstBuilder<'a>,
+    is_symbol_shadowed: bool,
     name: &'static str,
 ) -> oxc::Expression<'a> {
+    let symbol = if is_symbol_shadowed {
+        oxc::Expression::from(oxc_ast::ast::MemberExpression::new_static_member_expression(
+            SPAN,
+            oxc_ast::ast::Expression::new_identifier(SPAN, "globalThis", ast),
+            oxc_ast::ast::IdentifierName::new(SPAN, "Symbol", ast),
+            false,
+            ast,
+        ))
+    } else {
+        oxc_ast::ast::Expression::new_identifier(SPAN, "Symbol", ast)
+    };
     let callee =
         oxc::Expression::from(oxc_ast::ast::MemberExpression::new_static_member_expression(
             SPAN,
-            oxc_ast::ast::Expression::new_identifier(SPAN, "Symbol", ast),
+            symbol,
             oxc_ast::ast::IdentifierName::new(SPAN, "for", ast),
             false,
             ast,
@@ -1484,7 +1518,7 @@ fn ox_codegen_reactive_scope<'a: 'ir, 'ir>(
             SPAN,
             ox_cache_index(&cx.ast, cache_name, first_idx),
             oxc::BinaryOperator::StrictEquality,
-            ox_symbol_for(&cx.ast, MEMO_CACHE_SENTINEL),
+            ox_symbol_for(&cx.ast, cx.is_symbol_shadowed, MEMO_CACHE_SENTINEL),
             &cx.ast,
         )
     } else {
@@ -1563,7 +1597,7 @@ fn ox_codegen_reactive_scope<'a: 'ir, 'ir>(
             SPAN,
             oxc_ast::ast::Expression::new_identifier(SPAN, name, &cx.ast),
             oxc::BinaryOperator::StrictInequality,
-            ox_symbol_for(&cx.ast, EARLY_RETURN_SENTINEL),
+            ox_symbol_for(&cx.ast, cx.is_symbol_shadowed, EARLY_RETURN_SENTINEL),
             &cx.ast,
         );
         let return_stmt = oxc_ast::ast::Statement::new_return_statement(

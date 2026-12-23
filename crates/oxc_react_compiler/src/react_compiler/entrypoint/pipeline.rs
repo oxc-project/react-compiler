@@ -92,6 +92,7 @@ pub fn compile_fn<'a, const EMIT: bool>(
     template: &CompiledEnvironmentTemplate<'_>,
     context: &mut ProgramContext<'a>,
     workspace: &mut CompilerWorkspace,
+    is_symbol_shadowed_in_parent: bool,
 ) -> Result<FunctionCompile<'a>, Diagnostics> {
     let guard = ScratchResetGuard(workspace);
     let (scratch, env_buffers) = guard.0.split_parts();
@@ -105,6 +106,7 @@ pub fn compile_fn<'a, const EMIT: bool>(
         context,
         scratch,
         env_buffers,
+        is_symbol_shadowed_in_parent,
     )
 }
 
@@ -119,6 +121,7 @@ fn compile_fn_in_scratch<'a: 'ir, 'tpl: 'ir, 'ir, const EMIT: bool>(
     context: &mut ProgramContext<'a>,
     scratch: &'ir Allocator,
     env_buffers: &mut EnvironmentBuffers,
+    is_symbol_shadowed_in_parent: bool,
 ) -> Result<FunctionCompile<'a>, Diagnostics> {
     let mut env = Environment::from_template_and_buffers(scratch, template, env_buffers);
     env.fn_type = fn_type;
@@ -135,7 +138,8 @@ fn compile_fn_in_scratch<'a: 'ir, 'tpl: 'ir, 'ir, const EMIT: bool>(
         env.set_uid_table(context.take_uid_table());
     }
 
-    let result = run_compile_fn::<EMIT>(ast, func, scope, context, &mut env);
+    let result =
+        run_compile_fn::<EMIT>(ast, func, scope, context, &mut env, is_symbol_shadowed_in_parent);
     if EMIT && let Some(table) = env.take_uid_table() {
         context.put_uid_table(table);
     }
@@ -149,7 +153,12 @@ fn run_compile_fn<'a: 'ir, 'ir, const EMIT: bool>(
     scope: &ScopeResolver<'_>,
     context: &mut ProgramContext<'a>,
     env: &mut Environment<'ir>,
+    is_symbol_shadowed_in_parent: bool,
 ) -> Result<FunctionCompile<'a>, Diagnostics> {
+    let is_symbol_shadowed = is_symbol_shadowed_in_parent
+        || scope
+            .is_global_shadowed(func.scope_id().unwrap_or_else(|| scope.program_scope()), "Symbol");
+
     let mut hir = lower(func, scope, env)?;
 
     // Check for Invariant errors after lowering, before logging HIR.
@@ -402,7 +411,7 @@ fn run_compile_fn<'a: 'ir, 'ir, const EMIT: bool>(
             merge_reactive_scopes_that_invalidate_together(&mut reactive_fn, env)?;
         }
         prune_always_invalidating_scopes(&mut reactive_fn, env)?;
-        propagate_early_returns(&mut reactive_fn, env);
+        propagate_early_returns(&mut reactive_fn, env, is_symbol_shadowed);
     }
 
     prune_unused_lvalues(&mut reactive_fn, env);
@@ -455,6 +464,7 @@ fn run_compile_fn<'a: 'ir, 'ir, const EMIT: bool>(
                 unique_identifiers,
                 fbt_operands,
                 &context.opts,
+                is_symbol_shadowed,
             )
             .map_err(Diagnostics::from)?,
         )

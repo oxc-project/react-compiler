@@ -597,6 +597,27 @@ impl<'s> ScopeResolver<'s> {
         self.scoping().scope_ancestors(scope_id)
     }
 
+    /// Whether a reference to the global `name` in the compiled output of the
+    /// function at `scope_id` could resolve to a local declaration instead. This
+    /// includes declarations in nested scopes, since inlining (e.g. of useMemo
+    /// callbacks) can move them into the function body.
+    pub fn is_global_shadowed(&self, scope_id: ScopeId, name: &str) -> bool {
+        if !self.has_symbol_name(name) {
+            return false;
+        }
+        let scoping = self.scoping();
+        let is_within = |inner: ScopeId, outer: ScopeId| {
+            scoping.scope_ancestors(inner).any(|ancestor| ancestor == outer)
+        };
+        scoping.symbol_ids().any(|symbol_id| {
+            if scoping.symbol_name(symbol_id) != name || self.is_type_only_binding(symbol_id) {
+                return false;
+            }
+            let binding_scope = scoping.symbol_scope_id(symbol_id);
+            is_within(scope_id, binding_scope) || is_within(binding_scope, scope_id)
+        })
+    }
+
     /// Look up a binding by name in a single scope.
     pub fn get_binding(&self, scope_id: ScopeId, name: &str) -> Option<SymbolId> {
         self.scoping().get_binding(scope_id, name.into())

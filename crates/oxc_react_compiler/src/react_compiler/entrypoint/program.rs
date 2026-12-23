@@ -82,6 +82,8 @@ struct CompileSource<'b, 'a> {
     fn_node: FunctionNode<'b, 'a>,
     /// Borrowed directives from the function body (for opt-in/opt-out checks).
     body_directives: &'b [Directive<'a>],
+    /// Whether the scope an outlined function is inserted into declares `Symbol`.
+    is_symbol_shadowed_in_parent: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1090,6 +1092,7 @@ fn try_compile_function<'a, const EMIT: bool>(
         template,
         context,
         workspace,
+        source.is_symbol_shadowed_in_parent,
     )
 }
 
@@ -1121,11 +1124,13 @@ fn outlined_function_declaration<'a>(
 struct OutlinedNode<'a> {
     outlined: Option<OutlinedFunction<'a>>,
     children: Vec<usize>,
+    is_symbol_shadowed_in_parent: bool,
 }
 
 fn outlined_compile_source<'b, 'a>(
     function: &'b Function<'a>,
     fn_type: ReactFunctionType,
+    is_symbol_shadowed_in_parent: bool,
 ) -> CompileSource<'b, 'a> {
     let span = function.span;
     CompileSource {
@@ -1137,6 +1142,7 @@ fn outlined_compile_source<'b, 'a>(
         fn_type,
         fn_node: FunctionNode::Function(function),
         body_directives: function.body.as_deref().map_or(&[][..], |b| b.directives.as_slice()),
+        is_symbol_shadowed_in_parent,
     }
 }
 
@@ -1161,10 +1167,26 @@ fn compile_outlined_functions<'a, 'b, 'p, 's, const EMIT: bool>(
     let mut roots = vec![Vec::new(); compiled_fns.len()];
     let mut queue = Vec::new();
     for (compiled, roots) in compiled_fns.iter_mut().zip(&mut roots) {
+        // Outlined functions are inserted after a function declaration, otherwise at
+        // the end of the program, so `Symbol` must be resolved from that scope.
+        let outlined_parent_scope =
+            if compiled.source.original_kind == OriginalFnKind::FunctionDeclaration {
+                original_scope.scope_parent(compiled.source.fn_scope_id)
+            } else {
+                None
+            }
+            .unwrap_or_else(|| original_scope.program_scope());
+        let is_symbol_shadowed_in_parent = original_scope
+            .find_binding(outlined_parent_scope, "Symbol")
+            .is_some_and(|symbol_id| !original_scope.is_type_only_binding(symbol_id));
         for outlined in std::mem::take(&mut compiled.codegen_fn.outlined) {
             let should_compile = outlined.fn_type.is_some();
             let index = nodes.len();
-            nodes.push(OutlinedNode { outlined: Some(outlined), children: Vec::new() });
+            nodes.push(OutlinedNode {
+                outlined: Some(outlined),
+                children: Vec::new(),
+                is_symbol_shadowed_in_parent,
+            });
             roots.push(index);
             if should_compile {
                 queue.push(index);
@@ -1205,8 +1227,9 @@ fn compile_outlined_functions<'a, 'b, 'p, 's, const EMIT: bool>(
             .zip(&queue)
             .map(|(statement, &index)| {
                 let Statement::FunctionDeclaration(function) = statement else { unreachable!() };
-                let fn_type = nodes[index].outlined.as_ref().unwrap().fn_type.unwrap();
-                outlined_compile_source(function, fn_type)
+                let node = &nodes[index];
+                let fn_type = node.outlined.as_ref().unwrap().fn_type.unwrap();
+                outlined_compile_source(function, fn_type, node.is_symbol_shadowed_in_parent)
             })
             .collect::<Vec<_>>();
         let mut results = Vec::with_capacity(sources.len());
@@ -1239,10 +1262,15 @@ fn compile_outlined_functions<'a, 'b, 'p, 's, const EMIT: bool>(
                 }
                 Err(result) => return Err(result),
             };
+            let is_symbol_shadowed_in_parent = nodes[index].is_symbol_shadowed_in_parent;
             for outlined in nested {
                 let should_compile = outlined.fn_type.is_some();
                 let child = nodes.len();
-                nodes.push(OutlinedNode { outlined: Some(outlined), children: Vec::new() });
+                nodes.push(OutlinedNode {
+                    outlined: Some(outlined),
+                    children: Vec::new(),
+                    is_symbol_shadowed_in_parent,
+                });
                 nodes[index].children.push(child);
                 if should_compile {
                     next_queue.push(child);
@@ -2375,6 +2403,7 @@ impl<'c, 'b, 'ast> SpanPrunedFetcher<'c, 'b, 'ast> {
                 fn_type: target.fn_type,
                 fn_node: FunctionNode::Function(func),
                 body_directives,
+                is_symbol_shadowed_in_parent: false,
             });
             self.next_idx += 1;
             return;
@@ -2407,6 +2436,7 @@ impl<'c, 'b, 'ast> SpanPrunedFetcher<'c, 'b, 'ast> {
                 fn_type: target.fn_type,
                 fn_node: FunctionNode::Arrow(arrow),
                 body_directives,
+                is_symbol_shadowed_in_parent: false,
             });
             self.next_idx += 1;
             return;
