@@ -587,6 +587,17 @@ pub fn invariant_member_expression_may_only_appear_assignment_expression(
 }
 
 #[cold]
+pub fn todo_build_hir_lower_jsx_element_unhandled_jsx_spread_child(
+    label: impl Into<oxc_diagnostics::LabeledSpan>,
+) -> OxcDiagnostic {
+    diagnostic(
+        ErrorCategory::Todo,
+        "(BuildHIR::lowerJsxElement) Unhandled JsxElement, got: JSXSpreadChild",
+    )
+    .with_label(primary_label(label))
+}
+
+#[cold]
 pub fn todo_build_hir_lower_assignment_handle_private_name_properties_member_expression(
     label: impl Into<oxc_diagnostics::LabeledSpan>,
 ) -> OxcDiagnostic {

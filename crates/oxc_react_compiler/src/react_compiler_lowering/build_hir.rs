@@ -5218,6 +5218,15 @@ fn lower_jsx_element<'a>(
             }
         },
         oxc::JSXChild::Spread(spread) => {
+            // The TS implementation reports spread children as an unhandled JSX
+            // child. JSX children have no spread form in the HIR, so lowering
+            // `{...items}` as a plain child would emit `{items}` and drop the spread.
+            // Record the Todo, then lower the operand so lint analysis still sees it.
+            builder.record_error(
+                diagnostics::todo_build_hir_lower_jsx_element_unhandled_jsx_spread_child(
+                    spread.span,
+                ),
+            )?;
             Ok(Some(lower_expression_to_temporary(builder, &spread.expression)?))
         }
     }
