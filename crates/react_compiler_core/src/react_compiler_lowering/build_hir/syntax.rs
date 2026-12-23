@@ -36,7 +36,7 @@ pub trait Syntax<'a>: Copy {
         self,
         _builder: &mut ExprBuilder<'a, 's, Self>,
     ) -> Result<InstructionValue<'a>, OxcDiagnostic> {
-        Err(OxcDiagnostic::error("Unsupported frontend expression"))
+        Err(crate::diagnostics::frontend_invariant("Unsupported frontend expression"))
     }
 
     fn member(self) -> Option<Self::Member> {

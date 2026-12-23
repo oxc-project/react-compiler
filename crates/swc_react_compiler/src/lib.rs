@@ -18,6 +18,7 @@ pub use compile::{
     CompileReport, compile, compile_all, compile_components, compile_with_outcomes, lint,
 };
 use options::CompilationMode;
+use react_compiler_core::diagnostics::frontend_invariant;
 use react_compiler_core::react_compiler_hir::{
     ReactFunctionType,
     environment::{CompiledEnvironmentTemplate, OutputMode},
@@ -196,7 +197,7 @@ impl<
         ctx.env.fn_type = kind;
         ctx.env.output_mode = self.settings.output;
         let hir = (|| {
-            scopes.index_captures(root, base, &mut ctx).map_err(OxcDiagnostic::error)?;
+            scopes.index_captures(root, base, &mut ctx).map_err(frontend_invariant)?;
             match root {
                 Root::Arrow(a) => ctx.lower(scopes, functions::arrow(scopes, a, base)),
                 Root::Declaration(f, id) => {

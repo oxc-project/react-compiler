@@ -3,6 +3,7 @@ use oxc_diagnostics::OxcDiagnostic;
 use oxc_span::Span;
 use oxc_str::{JSStr, JSStrBuilder, Str};
 use oxc_syntax::operator::{BinaryOperator as Op, LogicalOperator, UnaryOperator};
+use react_compiler_core::diagnostics::frontend_invariant;
 use react_compiler_core::frontend::{
     Call, ExprBuilder, InstructionValue, Key, Member, PrimitiveValue, Scopes, Syntax, View,
     control_flow as flow, expression_value, jsx::lower_jsx, lower_name_assignment, patterns::Name,
@@ -42,7 +43,10 @@ pub enum Property<'a> {
 
 // Most strings can borrow SWC's UTF-8 directly. Preserve lone surrogates
 // through UTF-16 when the value cannot be represented as a Rust string.
-fn string<'a>(value: &'a swc_atoms::Wtf8Atom, alloc: &'a oxc_allocator::Allocator) -> JSStr<'a> {
+pub(super) fn string<'a>(
+    value: &'a swc_atoms::Wtf8Atom,
+    alloc: &'a oxc_allocator::Allocator,
+) -> JSStr<'a> {
     if let Some(value) = value.as_str() {
         return value.into();
     }
@@ -163,7 +167,9 @@ impl<'a> Syntax<'a> for Expression<'a> {
                     BinaryOp::LogicalOr => LogicalOperator::Or,
                     BinaryOp::LogicalAnd => LogicalOperator::And,
                     BinaryOp::NullishCoalescing => LogicalOperator::Coalesce,
-                    _ => return Err(OxcDiagnostic::error("Unsupported binary operator")),
+                    _ => {
+                        return Err(frontend_invariant("Unsupported binary operator"));
+                    }
                 };
                 flow::logical(
                     builder,
@@ -199,7 +205,9 @@ impl<'a> Syntax<'a> for Expression<'a> {
                             span: Some(span(r, base)),
                         });
                     }
-                    _ => return Err(OxcDiagnostic::error("Unsupported literal")),
+                    _ => {
+                        return Err(frontend_invariant("Unsupported literal"));
+                    }
                 };
                 Ok(InstructionValue::Primitive { value, span: Some(span(lit, base)) })
             }
@@ -258,7 +266,9 @@ impl<'a> Syntax<'a> for Expression<'a> {
                         );
                     }
                     Expr::Ident(id) => id,
-                    _ => return Err(OxcDiagnostic::error("Unsupported update target")),
+                    _ => {
+                        return Err(frontend_invariant("Unsupported update target"));
+                    }
                 };
                 flow::update(
                     builder,
@@ -281,7 +291,7 @@ impl<'a> Syntax<'a> for Expression<'a> {
                 use super::typescript::Destination as L;
                 use swc::AssignOp as A;
                 let target = super::typescript::destination(left, base)
-                    .ok_or_else(|| OxcDiagnostic::error("Unsupported assignment target"))?;
+                    .ok_or_else(|| frontend_invariant("Unsupported assignment target"))?;
                 let left_span = super::typescript::target_span(left, base);
                 let right = Self::Node(&a.right, base);
                 let op = match a.op {
@@ -358,7 +368,7 @@ impl<'a> Syntax<'a> for Expression<'a> {
             }
             Expr::JSXElement(node) => lower_jsx(builder, Node::Element(node, base, source)),
             Expr::JSXFragment(node) => lower_jsx(builder, Node::Fragment(node, base, source)),
-            _ => Err(OxcDiagnostic::error("Unsupported frontend expression")),
+            _ => Err(frontend_invariant("Unsupported frontend expression")),
         }
     }
 

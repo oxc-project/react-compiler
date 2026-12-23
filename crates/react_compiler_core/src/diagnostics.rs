@@ -266,6 +266,12 @@ pub fn invariant_expected_loop_scope_continue() -> OxcDiagnostic {
     diagnostic(ErrorCategory::Invariant, "Expected a loop to be in scope for continue")
 }
 
+/// Report an unexpected AST shape with a category the lint API can route.
+#[cold]
+pub fn frontend_invariant(message: impl AsRef<str>) -> OxcDiagnostic {
+    diagnostic(ErrorCategory::Invariant, message)
+}
+
 #[cold]
 pub fn invariant_unexpected_error() -> OxcDiagnostic {
     diagnostic(ErrorCategory::Invariant, "unexpected error")

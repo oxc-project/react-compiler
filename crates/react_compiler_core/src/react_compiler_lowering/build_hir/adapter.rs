@@ -12,7 +12,7 @@ use rustc_hash::FxHashSet;
 /// Directives are part of a function's prologue, even when the parser
 /// represents them as ordinary string expression statements.
 pub trait BodyStatement<'a>: Statement<'a> {
-    fn directive(self) -> Result<Option<FunctionDirective<'a>>, OxcDiagnostic>;
+    fn directive(self, allocator: &'a oxc_allocator::Allocator) -> Option<FunctionDirective<'a>>;
 }
 
 pub enum Parameter<P> {
@@ -281,7 +281,7 @@ where
             let mut prologue = true;
             for stmt in statements {
                 if prologue {
-                    if let Some(directive) = stmt.directive()? {
+                    if let Some(directive) = stmt.directive(alloc) {
                         directives.push(directive);
                         continue;
                     }
@@ -326,7 +326,7 @@ pub fn hoist<'a>(
         AstBindingKind::Hoisted => InstructionKind::HoistedFunction,
         AstBindingKind::Let => InstructionKind::HoistedLet,
         AstBindingKind::Const | AstBindingKind::Var => InstructionKind::HoistedConst,
-        _ => return Err(OxcDiagnostic::error("Unsupported hoisted binding")),
+        _ => return Err(crate::diagnostics::frontend_invariant("Unsupported hoisted binding")),
     };
     declare_hoisted(builder, symbol, name, kind, first_ref)
 }
@@ -341,14 +341,16 @@ pub fn local<'a, 's, P: Target<'a>>(
     let kind = match kind {
         AstBindingKind::Let => InstructionKind::Let,
         AstBindingKind::Const if init.is_some() => InstructionKind::Const,
-        _ => return Err(OxcDiagnostic::error("Invalid local binding")),
+        _ => return Err(crate::diagnostics::frontend_invariant("Invalid local binding")),
     };
     if let Some(init) = init {
         let value = lower_expression_to_temporary(builder, init)?;
         path.lower(builder, Assignment { span, kind, value, style: AssignmentStyle::Destructure })?;
     } else {
         let Some(id) = path.identifier(builder) else {
-            return Err(OxcDiagnostic::error("Expected initializer for binding pattern"));
+            return Err(crate::diagnostics::frontend_invariant(
+                "Expected initializer for binding pattern",
+            ));
         };
         let captured = builder.is_context_identifier(id.symbol);
         let loc = id.span;

@@ -3,6 +3,7 @@
 mod expressions;
 mod jsx;
 mod runtime;
+use react_compiler_core::diagnostics::frontend_invariant;
 use react_compiler_core::react_compiler_reactive_scopes::outline_captured_closures::{
     ClosureOutlinePlan, plan_captured_closure_outlining,
 };
@@ -21,7 +22,7 @@ use swc_ecma_ast::{self as js, BinaryOp, Expr, Pat, Stmt, VarDeclKind};
 
 type Result<T> = std::result::Result<T, OxcDiagnostic>;
 fn unsupported(feature: &str) -> OxcDiagnostic {
-    OxcDiagnostic::error(format!("Unsupported SWC code generation for {feature}"))
+    frontend_invariant(format!("Unsupported SWC code generation for {feature}"))
 }
 
 fn id(name: &str, ctxt: SyntaxContext) -> js::Ident {
@@ -129,7 +130,7 @@ impl Bindings<'_> {
 
         let mut func = codegen::nested_function(hir, env)?;
         let identifiers = rename_variables(&mut func, env);
-        let name = func.id.ok_or_else(|| OxcDiagnostic::error("Missing outlined function name"))?;
+        let name = func.id.ok_or_else(|| frontend_invariant("Missing outlined function name"))?;
         let ctxt = self.fresh();
         let inner = generate(&func, env, identifiers, None, self, ctxt, None)?;
         if inner.slots != 0 {
@@ -453,9 +454,8 @@ impl<'a> Backend<'a, '_> {
         let slots = self.state.next_cache_index;
         let mut prefix = Vec::new();
         for directive in &func.directives {
-            let text =
-                directive.value.as_str().ok_or_else(|| unsupported("non-UTF-8 directive"))?;
-            prefix.push(statement(string(text)));
+            let value = expressions::js_string(directive.value);
+            prefix.push(statement(Box::new(Expr::Lit(js::Lit::Str(value.into())))));
         }
         if let (Some(_), Some(name), Some(config)) =
             (runtime, func.id, features.instrument.as_ref())

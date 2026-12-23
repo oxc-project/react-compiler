@@ -2,6 +2,7 @@
 //! token's span, without the brackets. A computed __proto__ must stay computed.
 use super::syntax::{Expression, span};
 use oxc_diagnostics::OxcDiagnostic;
+use react_compiler_core::diagnostics::frontend_invariant;
 use react_compiler_core::frontend::{
     ExprBuilder, InstructionValue, ObjectPropertyKey as Key,
     aggregates::{self, Element, Property},
@@ -86,7 +87,9 @@ pub fn object<'a>(
                     ))?;
                     return Ok(None);
                 }
-                Prop::Assign(_) => return Err(OxcDiagnostic::error("Invalid object initializer")),
+                Prop::Assign(_) => {
+                    return Err(frontend_invariant("Invalid object initializer"));
+                }
             },
         }))
     })

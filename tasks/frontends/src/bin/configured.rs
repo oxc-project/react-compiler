@@ -357,6 +357,8 @@ fn options_cases(map: &SourceMap) {
         assert_eq!(stats.fatal, fatal);
     }
     let all = PluginOptions { compilation_mode: CompilationMode::All, ..Default::default() };
+    let directives = compare(map, &dir.join("directives.js"), PluginOptions::default()).unwrap();
+    assert_eq!(directives.roots, 1);
     let typed = compare(map, &dir.join("types.ts"), all).unwrap();
     assert_eq!(typed.roots, 6);
 }

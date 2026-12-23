@@ -3,6 +3,7 @@
 use super::syntax::{Expression, Property, span};
 use oxc_diagnostics::OxcDiagnostic;
 use oxc_span::Span;
+use react_compiler_core::diagnostics::frontend_invariant;
 use react_compiler_core::frontend::{
     ExprBuilder, InstructionValue, RawTypeCategory as Category, type_cast,
 };
@@ -51,7 +52,7 @@ pub fn cast<'a>(
                 let range = &source[loc.start as usize..span(&a.expr, base).start as usize];
                 let keyword = skip_trivia(&range[1..]);
                 if !keyword.starts_with("const") {
-                    return Err(OxcDiagnostic::error("Missing const assertion"));
+                    return Err(frontend_invariant("Missing const assertion"));
                 }
                 let start = loc.start + (range.len() - keyword.len()) as u32;
                 Span::new(start, start + 5)

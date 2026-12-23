@@ -5,6 +5,7 @@ use super::{
 };
 use oxc_diagnostics::OxcDiagnostic;
 use oxc_span::Span;
+use react_compiler_core::diagnostics::frontend_invariant;
 use react_compiler_core::frontend::{
     ExprBuilder, ObjectPropertyKey, Parameter, Place, Scopes, expression_value,
     patterns::{Assignment, Field, Item, Name, Target},
@@ -60,7 +61,9 @@ impl<'a> Pattern<'a> {
             match p {
                 swc::AssignTargetPat::Array(a) => Node::Array(a),
                 swc::AssignTargetPat::Object(o) => Node::Object(o),
-                _ => return Err(OxcDiagnostic::error("Invalid assignment target")),
+                _ => {
+                    return Err(frontend_invariant("Invalid assignment target"));
+                }
             },
             base,
         ))
@@ -253,7 +256,9 @@ pub fn lower_reorderable<'a>(
                 "TSAsExpression"
             }
             Expr::TsConstAssertion(_) => "TSTypeAssertion",
-            _ => return Err(OxcDiagnostic::error("Invalid default or case test")),
+            _ => {
+                return Err(frontend_invariant("Invalid default or case test"));
+            }
         };
         react_compiler_core::frontend::unsafe_reorderable(builder, kind, loc)?;
     }
@@ -307,7 +312,7 @@ impl<'a> Target<'a> for Pattern<'a> {
                     assignment.member(builder, super::syntax::Property::Super(m, base))
                 }
                 swc::Expr::Ident(id) => Self(Node::Ident(id), base).lower(builder, assignment),
-                _ => Err(OxcDiagnostic::error("Invalid assignment pattern")),
+                _ => Err(frontend_invariant("Invalid assignment pattern")),
             },
             Node::Pattern(Pat::Assign(p)) => default(builder, Self::new(&p.left, base), &p.right),
             Node::Array(a) => assignment.array(
@@ -392,7 +397,7 @@ impl<'a> Target<'a> for Pattern<'a> {
                     }))
                 },
             ),
-            _ => Err(OxcDiagnostic::error("Invalid binding pattern")),
+            _ => Err(frontend_invariant("Invalid binding pattern")),
         }
     }
 }

@@ -4,6 +4,7 @@ use super::syntax::{Expression, span};
 use oxc_diagnostics::OxcDiagnostic;
 use oxc_span::Span;
 use oxc_str::Ident;
+use react_compiler_core::diagnostics::frontend_invariant;
 use react_compiler_core::frontend::{
     BindingKind, BodyStatement, ExprBuilder, FunctionDirective, assign_iteration_value, bind_value,
     control_flow::{self as flow, Statement},
@@ -169,7 +170,7 @@ impl<'a> Statement<'a> for Stmt<'a> {
                     let finally = s
                         .finalizer
                         .as_ref()
-                        .ok_or_else(|| OxcDiagnostic::error("Missing catch and finally clauses"))?;
+                        .ok_or_else(|| frontend_invariant("Missing catch and finally clauses"))?;
                     try_without_catch(
                         builder,
                         loc.start,
@@ -197,7 +198,9 @@ impl<'a> Statement<'a> for Stmt<'a> {
                         ),
                     )),
                     None => None,
-                    _ => return Err(OxcDiagnostic::error("Invalid catch binding")),
+                    _ => {
+                        return Err(frontend_invariant("Invalid catch binding"));
+                    }
                 };
                 flow::TryCatch {
                     span: loc,
@@ -262,7 +265,7 @@ fn iteration<'a>(
         swc::ForHead::UsingDecl(u) => &u.decls,
     };
     let [decl] = declarations.as_slice() else {
-        return Err(OxcDiagnostic::error("Expected a single iteration variable"));
+        return Err(frontend_invariant("Expected a single iteration variable"));
     };
     body.for_each(builder, kind, loc, right, |b, value| {
         bind_value(b, Pattern::new(&decl.name, base), loc, value)
@@ -270,18 +273,24 @@ fn iteration<'a>(
 }
 
 impl<'a> BodyStatement<'a> for Stmt<'a> {
-    fn directive(self) -> Result<Option<FunctionDirective<'a>>, OxcDiagnostic> {
+    fn directive(self, allocator: &'a oxc_allocator::Allocator) -> Option<FunctionDirective<'a>> {
         let Self(stmt, base) = self;
-        let swc::Stmt::Expr(s) = stmt else { return Ok(None) };
-        let swc::Expr::Lit(swc::Lit::Str(lit)) = &*s.expr else { return Ok(None) };
-        let value = lit.value.as_str().ok_or_else(|| OxcDiagnostic::error("Invalid directive"))?;
-        let raw =
-            lit.raw.as_deref().ok_or_else(|| OxcDiagnostic::error("Missing raw directive"))?;
-        Ok(Some(FunctionDirective {
-            value: value.into(),
-            raw: raw[1..raw.len() - 1].into(),
+        let swc::Stmt::Expr(s) = stmt else { return None };
+        let swc::Expr::Lit(swc::Lit::Str(lit)) = &*s.expr else { return None };
+        // SWC's cooked string can contain lone UTF-16 surrogates. Generated
+        // literals may also omit the original token, including its quotes.
+        let value = super::syntax::string(&lit.value, allocator);
+        let raw = lit
+            .raw
+            .as_deref()
+            .and_then(|token| token.get(1..token.len().saturating_sub(1)))
+            .or_else(|| value.as_str())
+            .unwrap_or_default();
+        Some(FunctionDirective {
+            value,
+            raw: raw.into(),
             span: span(s, base),
             expression_span: span(lit, base),
-        }))
+        })
     }
 }

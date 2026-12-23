@@ -1,7 +1,7 @@
 use super::*;
 use oxc_syntax::operator::{BinaryOperator as Op, LogicalOperator, UpdateOperator};
 
-fn js_string(value: oxc_str::JSStr<'_>) -> swc_atoms::Wtf8Atom {
+pub(super) fn js_string(value: oxc_str::JSStr<'_>) -> swc_atoms::Wtf8Atom {
     if let Some(s) = value.as_str() {
         return s.into();
     }

@@ -6,6 +6,7 @@ use super::{
     syntax::{Expression, span},
 };
 use oxc_diagnostics::OxcDiagnostic;
+use react_compiler_core::diagnostics::frontend_invariant;
 use react_compiler_core::frontend::{
     Body, ExprBuilder, Function, FunctionExpressionType as Kind, InstructionValue, Parameter,
     Scopes, function_declaration, lower_body, lower_function_value, patterns::Name,
@@ -125,7 +126,7 @@ pub fn regular<'a>(
     >,
     OxcDiagnostic,
 > {
-    let b = f.body.as_ref().ok_or_else(|| OxcDiagnostic::error("Missing function body"))?;
+    let b = f.body.as_ref().ok_or_else(|| frontend_invariant("Missing function body"))?;
     let scope = scopes.function_scope(f.span.lo.0);
     Ok(Function {
         name: id.map(|id| (id.sym.as_ref().into(), span(id, base))),

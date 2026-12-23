@@ -1,6 +1,7 @@
 //! Apply native output only after a root and all its outlined functions succeed.
 use super::scopes::SwcScopes;
 use super::{FunctionCompilationOutcome, FunctionCompilationOutcomeKind as Kind, LintResult};
+use react_compiler_core::diagnostics::frontend_invariant;
 use react_compiler_core::react_compiler_hir::{
     HirFunction, ReactFunctionType, environment::Environment,
 };
@@ -703,7 +704,7 @@ impl File<'_> {
                             self.base.0,
                             &mut ctx,
                         )
-                        .map_err(OxcDiagnostic::error)?;
+                        .map_err(frontend_invariant)?;
                     let function = functions::regular(
                         &local,
                         &helper.function,

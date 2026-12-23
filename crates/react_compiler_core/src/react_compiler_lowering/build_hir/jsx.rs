@@ -87,7 +87,9 @@ pub fn lower_jsx<'a, 's, J: Jsx<'a>>(
             Attribute::Namespaced(ns, name, span, value) => {
                 (format_ident!(alloc, "{}:{}", ns, name), span, value)
             }
-            Attribute::Invalid => return Err(OxcDiagnostic::error("Unsupported JSX attribute")),
+            Attribute::Invalid => {
+                return Err(crate::diagnostics::frontend_invariant("Unsupported JSX attribute"));
+            }
         };
         if let Some(place) = lower_child(builder, value)? {
             props.push(JsxAttribute::Attribute { name, name_span: Some(name_span), place });
