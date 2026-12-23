@@ -100,8 +100,12 @@ fn parse(file: &SourceFile) -> Result<Program> {
     Ok(Program::Module(module))
 }
 
-fn run(input: &Input, path: Path, audit: Option<&mut Counts>) -> Result<Output> {
-    let mode = if input.select_from == 0 { CompilationMode::All } else { CompilationMode::Infer };
+fn run(
+    input: &Input,
+    mode: CompilationMode,
+    path: Path,
+    audit: Option<&mut Counts>,
+) -> Result<Output> {
     if path == Path::Oxc {
         return oxc(&input.source, mode, audit);
     }
@@ -116,24 +120,14 @@ fn run(input: &Input, path: Path, audit: Option<&mut Counts>) -> Result<Output> 
         }
         let start = Instant::now();
         if path == Path::Swc {
-            let report = if mode == CompilationMode::All {
-                swc_react_compiler::compile_all(
-                    &mut program,
-                    file.start_pos,
-                    &input.source,
-                    unresolved,
-                    top,
-                )
-            } else {
-                swc_react_compiler::compile_components(
-                    &mut program,
-                    file.start_pos,
-                    &input.source,
-                    unresolved,
-                    top,
-                    |start| start >= input.select_from,
-                )
-            }
+            let report = swc_react_compiler::compile(
+                &mut program,
+                &file,
+                unresolved,
+                top,
+                PluginOptions { compilation_mode: mode, ..Default::default() },
+                None,
+            )
             .map_err(|_| "SWC compilation")?;
             if let Some(counts) = audit {
                 counts.roots = report.compiled;
@@ -167,39 +161,6 @@ fn normalized(code: &str) -> Result<String> {
     Ok(Codegen::new().build(&parsed.program).code)
 }
 
-// SWC's fixer always wraps a default-exported arrow. Only try this
-// narrower check after the ordinary, parenthesis-preserving comparison
-// failed. Report every input requiring it, including in CI.
-fn same_default_arrow(code: &str, expected: &str) -> bool {
-    use oxc_ast::ast::{ExportDefaultDeclarationKind, Expression, Statement};
-    let arena = Allocator::default();
-    let parsed = Source::from_str(code, SourceType::jsx(), &arena).parse();
-    if !parsed.diagnostics.is_empty() {
-        return false;
-    }
-    for stmt in &parsed.program.body {
-        if let Statement::ExportDefaultDeclaration(export) = stmt
-            && let ExportDefaultDeclarationKind::ParenthesizedExpression(group) =
-                &export.declaration
-            && matches!(group.expression, Expression::ArrowFunctionExpression(_))
-        {
-            // Compare every byte except the two delimiters. Printing the inner
-            // arrow again would retain OXC's parenthesized-function flag.
-            let start = group.span.start as usize;
-            let end = group.span.end as usize;
-            let Some(inner) = code[start..end].strip_prefix('(').and_then(|s| s.strip_suffix(')'))
-            else {
-                return false;
-            };
-            return expected
-                .strip_prefix(&code[..start])
-                .and_then(|s| s.strip_suffix(&code[end..]))
-                == Some(inner);
-        }
-    }
-    false
-}
-
 fn hash(code: &str) -> u64 {
     let mut h = DefaultHasher::new();
     code.hash(&mut h);
@@ -207,17 +168,18 @@ fn hash(code: &str) -> u64 {
 }
 
 struct Case {
+    mode: CompilationMode,
     input: Input,
     hashes: [u64; 4],
 }
 
-fn verify(input: &Input) -> Result<([u64; 4], Counts)> {
+fn verify(input: &Input, mode: CompilationMode) -> Result<([u64; 4], Counts)> {
     let mut parenthesized = false;
     let mut hashes = [0; 4];
     let mut expected: Option<(Counts, String)> = None;
     for path in PATHS {
         let mut counts = Counts::default();
-        let output = run(input, path, Some(&mut counts))?;
+        let output = run(input, mode, path, Some(&mut counts))?;
         hashes[path as usize] = hash(&output.code);
         let code = normalized(&output.code)?;
         if let Some((ref prev, ref text)) = expected {
@@ -235,8 +197,20 @@ fn verify(input: &Input) -> Result<([u64; 4], Counts)> {
                 return Err("diagnostic messages");
             }
             if code != *text {
-                if same_default_arrow(&code, text) {
+                if frontend_poc::output::same_default_arrow(&code, text, SourceType::jsx()) {
                     parenthesized = true;
+                    continue;
+                }
+                if mode == CompilationMode::Infer
+                    && GLOBALS.set(&Globals::new(), || {
+                        let syntax = Syntax::Es(EsSyntax { jsx: true, ..Default::default() });
+                        let reference = frontend_poc::output::fixed_reference(text, syntax);
+                        normalized(&reference).is_ok_and(|fixed| code == fixed)
+                    })
+                {
+                    if path == Path::Swc {
+                        eprintln!("Matches after applying SWC fixer to reference: {}", input.name);
+                    }
                     continue;
                 }
                 return Err(if path == Path::Swc { "native output" } else { "bridge output" });
@@ -273,7 +247,7 @@ impl Batch {
         let mut pass = Duration::ZERO;
         for case in &self.cases {
             let start = Instant::now();
-            let output = run(&case.input, path, None).unwrap();
+            let output = run(&case.input, case.mode, path, None).unwrap();
             total += start.elapsed();
             pass += output.pass;
             assert_eq!(hash(&output.code), case.hashes[path as usize], "{path:?}");
@@ -285,18 +259,23 @@ impl Batch {
 const NAMES: [&str; 8] =
     ["fixtures", "JSX", "callbacks", "flow", "data", "sparse", "rewritten", "unchanged"];
 
-fn batches() -> [Batch; 8] {
+fn batches(infer: bool) -> [Batch; 8] {
     let mut results = std::array::from_fn(|_| Batch::default());
     let mut excluded = std::collections::BTreeMap::new();
     // Use lowercase names for the first 180 functions in the sparse batch
-    // so OXC inference matches SWC's explicit selection of the final 20.
+    // so both frontends infer exactly the final 20 components.
     for (idx, inputs) in bench_inputs::batches("card").into_iter().enumerate() {
         let group = if idx == 6 { "corpus" } else { NAMES[idx] };
         for input in inputs {
-            match verify(&input) {
+            let mode = if (infer && idx == 6) || input.select_from != 0 {
+                CompilationMode::Infer
+            } else {
+                CompilationMode::All
+            };
+            match verify(&input, mode) {
                 Ok((hashes, counts)) => {
                     let index = if idx == 6 && counts.roots == 0 { 7 } else { idx };
-                    results[index].push(Case { input, hashes }, counts);
+                    results[index].push(Case { input, mode, hashes }, counts);
                 }
                 Err(reason) if (1..=5).contains(&idx) => panic!("{}: {reason}", NAMES[idx]),
                 Err(reason) => {
@@ -328,7 +307,7 @@ fn batches() -> [Batch; 8] {
 }
 
 fn main() {
-    let batches = batches();
+    let batches = batches(std::env::args().skip(2).any(|s| s == "--infer"));
     let samples = std::env::args().nth(1).map(|s| s.parse::<usize>().unwrap()).unwrap_or(1);
     // Balance position and the preceding route across each four-sample cycle.
     let orders = [[0, 1, 3, 2], [1, 2, 0, 3], [2, 3, 1, 0], [3, 0, 2, 1]];

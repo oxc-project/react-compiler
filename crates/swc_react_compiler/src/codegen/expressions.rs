@@ -166,7 +166,34 @@ impl<'a> Backend<'a, '_> {
     pub(super) fn value(&mut self, value: &ReactiveValue<'a>) -> Result<Box<Expr>> {
         use ReactiveValue as V;
         Ok(match value {
-            V::Instruction(i) => self.base(i)?,
+            V::Instruction(i) => {
+                let mut expr = self.base(i)?;
+                if let Some(span) = i.span() {
+                    let span = self.bindings.span(Some(*span));
+                    expr.set_span(span);
+                    if let Expr::JSXElement(el) = &mut *expr
+                        && let InstructionValue::JsxExpression {
+                            opening_span,
+                            opening_name_span,
+                            closing_span,
+                            closing_name_span,
+                            ..
+                        } = i
+                    {
+                        el.opening.span = self.bindings.span(*opening_span);
+                        if let js::JSXElementName::Ident(id) = &mut el.opening.name {
+                            id.span = self.bindings.span(*opening_name_span);
+                        }
+                        if let Some(close) = &mut el.closing {
+                            close.span = self.bindings.span(*closing_span);
+                            if let js::JSXElementName::Ident(id) = &mut close.name {
+                                id.span = self.bindings.span(*closing_name_span);
+                            }
+                        }
+                    }
+                }
+                expr
+            }
             V::LogicalExpression { operator, left, right } => {
                 let op = match operator {
                     LogicalOperator::And => BinaryOp::LogicalAnd,
@@ -519,8 +546,31 @@ impl<'a> Backend<'a, '_> {
                     arg: self.place(value)?,
                 }))
             }
+            I::TypeCastExpression {
+                value,
+                cast: TypeCast::Frontend { annotation, satisfies, .. },
+                ..
+            } => {
+                let expr = self.place(value)?;
+                let Some(type_ann) =
+                    self.bindings.types.borrow_mut().casts.remove(&annotation.start)
+                else {
+                    if !*satisfies && annotation.source_text(self.bindings.source) == "const" {
+                        return Ok(Box::new(Expr::TsConstAssertion(js::TsConstAssertion {
+                            span: SP,
+                            expr,
+                        })));
+                    }
+                    return Err(unsupported("missing TypeScript annotation"));
+                };
+                if *satisfies {
+                    Box::new(Expr::TsSatisfies(js::TsSatisfiesExpr { span: SP, expr, type_ann }))
+                } else {
+                    Box::new(Expr::TsAs(js::TsAsExpr { span: SP, expr, type_ann }))
+                }
+            }
             I::TypeCastExpression { .. } | I::TSEnumDeclaration { .. } => {
-                return Err(unsupported("preserved TypeScript syntax"));
+                return Err(unsupported("non-native TypeScript syntax"));
             }
             I::MetaProperty { meta, property, .. } => {
                 let kind = match (meta.as_str(), property.as_str()) {

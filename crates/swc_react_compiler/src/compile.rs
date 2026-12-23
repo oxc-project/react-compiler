@@ -1,14 +1,20 @@
 //! Apply native output only after a root and all its outlined functions succeed.
 use super::codegen::{self, Output};
+use super::{Settings, comments::Suppressions};
 use oxc_diagnostics::{Diagnostics, OxcDiagnostic};
 use oxc_str::Ident;
 use react_compiler_core::{
-    options::{PluginOptions, find_directive_disabling_memoization},
+    diagnostics::should_panic,
+    options::{
+        CompilationMode, CompilerOutputMode, CompilerTarget, PluginOptions,
+        find_directive_disabling_memoization,
+    },
     pipeline::{self, FunctionResult, PipelineContext},
-    react_compiler_hir::environment::UidTable,
+    react_compiler_hir::environment::{CompiledEnvironmentTemplate, OutputMode, UidTable},
     scope::SymbolNames,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use swc_common::comments::SingleThreadedComments;
 use swc_common::{BytePos, DUMMY_SP as SP, Mark, SyntaxContext};
 use swc_ecma_ast as js;
 use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
@@ -23,6 +29,8 @@ pub struct CompileReport {
     pub skipped: usize,
     /// Total slots across all rewritten roots.
     pub memo_slots: u32,
+    /// Fatal diagnostics discard all pending edits for this file.
+    pub fatal: bool,
     pub diagnostics: Diagnostics,
 }
 
@@ -68,12 +76,18 @@ fn directive(item: &js::ModuleItem) -> Option<&str> {
     None
 }
 
-const RUNTIME: &str = "react/compiler-runtime";
+fn runtime_module(target: &CompilerTarget) -> &str {
+    match target {
+        CompilerTarget::Version(v) if matches!(v.as_str(), "17" | "18") => "react-compiler-runtime",
+        CompilerTarget::MetaInternal { runtime_module, .. } => runtime_module,
+        _ => "react/compiler-runtime",
+    }
+}
 
-fn runtime_import(item: &js::ModuleItem) -> Option<&js::ImportDecl> {
+fn runtime_import<'a>(item: &'a js::ModuleItem, runtime: &str) -> Option<&'a js::ImportDecl> {
     match item {
         js::ModuleItem::ModuleDecl(js::ModuleDecl::Import(import))
-            if !import.type_only && import.src.value == RUNTIME =>
+            if !import.type_only && import.src.value == runtime =>
         {
             Some(import)
         }
@@ -91,7 +105,13 @@ fn imports_cache(import: &js::ImportDecl) -> bool {
     })
 }
 
-fn add_runtime(module: &mut js::Module, prefix: usize, local: &str, top: SyntaxContext) {
+fn add_runtime(
+    module: &mut js::Module,
+    prefix: usize,
+    runtime: &str,
+    local: &str,
+    top: SyntaxContext,
+) {
     let spec = js::ImportSpecifier::Named(js::ImportNamedSpecifier {
         span: SP,
         local: js::Ident::new(local.into(), SP, top),
@@ -101,7 +121,7 @@ fn add_runtime(module: &mut js::Module, prefix: usize, local: &str, top: SyntaxC
     for item in &mut module.body {
         if let js::ModuleItem::ModuleDecl(js::ModuleDecl::Import(import)) = item
             && !import.type_only
-            && import.src.value == RUNTIME
+            && import.src.value == runtime
             && import.with.is_none()
             && !import.specifiers.iter().any(|s| matches!(s, js::ImportSpecifier::Namespace(_)))
         {
@@ -109,12 +129,19 @@ fn add_runtime(module: &mut js::Module, prefix: usize, local: &str, top: SyntaxC
             return;
         }
     }
+    // SWC resolves a namespace export immediately following an import
+    // as a top-level binding, even with no local value declaration.
+    if let Some(js::ModuleItem::ModuleDecl(js::ModuleDecl::TsNamespaceExport(export))) =
+        module.body.get_mut(prefix)
+    {
+        export.id.ctxt = top;
+    }
     module.body.insert(
         prefix,
         js::ModuleItem::ModuleDecl(js::ModuleDecl::Import(js::ImportDecl {
             span: SP,
             specifiers: vec![spec],
-            src: Box::new(RUNTIME.into()),
+            src: Box::new(runtime.into()),
             type_only: false,
             with: None,
             phase: Default::default(),
@@ -123,7 +150,7 @@ fn add_runtime(module: &mut js::Module, prefix: usize, local: &str, top: SyntaxC
 }
 
 /// Compile caller-selected component roots with default React 19 settings.
-/// Pass a freshly parsed and resolved JavaScript or JSX module. The predicate receives the same
+/// Pass a freshly parsed and resolved module. The predicate receives the same
 /// byte offsets as `lower_program`. It is the caller's responsibility to select
 /// components, since adding a cache hook to an ordinary function is unsafe.
 ///
@@ -137,10 +164,19 @@ pub fn compile_components(
     top_level_mark: Mark,
     select: impl FnMut(u32) -> bool,
 ) -> Result<CompileReport, OxcDiagnostic> {
-    compile(program, base, source, unresolved_mark, top_level_mark, false, select)
+    compile_selected(
+        program,
+        base,
+        source,
+        unresolved_mark,
+        top_level_mark,
+        PluginOptions::default(),
+        None,
+        Some(select),
+    )
 }
 
-/// Experimental equivalent of OXC's all-functions mode for JS/JSX modules.
+/// Experimental equivalent of OXC's all-functions mode for resolved modules.
 /// Only use on inputs where compiling every program-scope function is intended.
 /// The resolver and source requirements are the same as for [`compile_components`].
 pub fn compile_all(
@@ -150,28 +186,77 @@ pub fn compile_all(
     unresolved_mark: Mark,
     top_level_mark: Mark,
 ) -> Result<CompileReport, OxcDiagnostic> {
-    compile(program, base, source, unresolved_mark, top_level_mark, true, |_| true)
+    compile_selected(
+        program,
+        base,
+        source,
+        unresolved_mark,
+        top_level_mark,
+        PluginOptions { compilation_mode: CompilationMode::All, ..Default::default() },
+        None,
+        None::<fn(u32) -> bool>,
+    )
 }
 
-fn compile(
+/// Compile a resolved JS, JSX, TS or TSX module. Pass the parser's comment
+/// store for suppression handling and printing. On a fatal report neither
+/// the program nor its comments have been modified.
+pub fn compile(
+    program: &mut js::Program,
+    file: &swc_common::SourceFile,
+    unresolved_mark: Mark,
+    top_level_mark: Mark,
+    options: PluginOptions,
+    comments: Option<&SingleThreadedComments>,
+) -> Result<CompileReport, OxcDiagnostic> {
+    compile_selected(
+        program,
+        file.start_pos,
+        &file.src,
+        unresolved_mark,
+        top_level_mark,
+        options,
+        comments,
+        None::<fn(u32) -> bool>,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_selected(
     program: &mut js::Program,
     base: BytePos,
     source: &str,
     unresolved_mark: Mark,
     top_level_mark: Mark,
-    all: bool,
-    select: impl FnMut(u32) -> bool,
+    mut options: PluginOptions,
+    comments: Option<&SingleThreadedComments>,
+    mut select: Option<impl FnMut(u32) -> bool>,
 ) -> Result<CompileReport, OxcDiagnostic> {
     let js::Program::Module(module) = program else {
         return Err(OxcDiagnostic::error("SWC emission requires an ES module"));
     };
-    if module.body.iter().filter_map(runtime_import).any(imports_cache) {
+    if options.gating.is_some()
+        || options.dynamic_gating.is_some()
+        || options.environment.enable_emit_hook_guards.is_some()
+        || options.environment.enable_emit_instrument_forget.is_some()
+        || options.environment.enable_reset_cache_on_source_file_changes == Some(true)
+    {
+        return Err(OxcDiagnostic::error(
+            "SWC output does not support gating, hook guards, instrumentation or source hash resets",
+        ));
+    }
+    if module
+        .body
+        .iter()
+        .filter_map(|i| runtime_import(i, runtime_module(&options.target)))
+        .any(imports_cache)
+    {
         return Ok(CompileReport::default());
     }
     let prefix = module.body.iter().take_while(|i| directive(i).is_some()).count();
     if find_directive_disabling_memoization(
         module.body[..prefix].iter().filter_map(directive),
-        None,
+        options.custom_opt_out_directives.as_deref(),
     )
     .is_some()
     {
@@ -193,17 +278,43 @@ fn compile(
         suffix += 1;
     }
     names.0.insert(runtime.as_str().into());
-    let mut context = Context::default();
-    let mut edits = Replacements::default();
+    let suppressions = Suppressions::collect(comments, base, source.len(), &options);
+    let explicit = select.is_some();
+    let allocator = oxc_allocator::Allocator::default();
+    let settings = Settings {
+        mode: (!explicit).then_some(options.compilation_mode),
+        output: match CompilerOutputMode::from_opts(&options) {
+            CompilerOutputMode::Lint => OutputMode::Lint,
+            CompilerOutputMode::Client => OutputMode::Client,
+            CompilerOutputMode::Ssr => OutputMode::Ssr,
+        },
+        template: CompiledEnvironmentTemplate::for_file(
+            std::mem::take(&mut options.environment),
+            &allocator,
+            false,
+        ),
+    };
+    let mut context = Context { options, ..Default::default() };
+    let mut edits = Replacements { unresolved, ..Default::default() };
     let mut helpers = Vec::new();
+    let mut rewritten = Vec::new();
     super::lower_selected(
         program,
         base,
         source,
-        all,
-        select,
+        settings,
+        |offset| select.as_mut().is_none_or(|s| s(offset)),
         |offset, root, scopes, mut ctx, result| {
             use super::functions::Root;
+            if context.report.fatal {
+                return;
+            }
+            let opt_out = find_directive_disabling_memoization(
+                root.directives(),
+                context.options.custom_opt_out_directives.as_deref(),
+            )
+            .is_some();
+            let opted_out = opt_out && !context.options.ignore_use_no_forget;
             let (function, private) = match root {
                 Root::Declaration(f, _) => (f.ctxt, None),
                 Root::Arrow(a) => (a.ctxt, None),
@@ -215,22 +326,27 @@ fn compile(
                 _ => top,
             };
             ctx.env.allow_outer_lexical_outlining = sibling;
-            let mut opted_out = false;
+
             let compile = || {
+                suppressions.check(root.span(), base)?;
                 let hir = result?;
-                if (!all && hir.is_async) || hir.generator {
+                if (explicit && hir.is_async) || hir.generator {
                     return Ok(FunctionResult::Skipped("async or generator component"));
                 }
-                let directives = hir.directives.iter().filter_map(|d| d.value.as_str());
-                if find_directive_disabling_memoization(directives, None).is_some() {
-                    // OXC still reports diagnostics before discarding opted-out output.
-                    opted_out = true;
-                    if !all {
-                        return Ok(FunctionResult::Skipped("opt-out directive"));
-                    }
+                if explicit && opted_out {
+                    return Ok(FunctionResult::Skipped("opt-out directive"));
                 }
                 ctx.env.set_uid_table(UidTable::default());
                 ctx.env.memo_cache_name = Some(Ident::from_str_in(&runtime, &ctx.env.allocator));
+                if ctx.env.output_mode == OutputMode::Lint {
+                    return pipeline::run::<false, _>(
+                        hir,
+                        &mut ctx.env,
+                        &names,
+                        &mut context,
+                        |_, _, _, _, _| unreachable!(),
+                    );
+                }
                 pipeline::run::<true, _>(
                     hir,
                     &mut ctx.env,
@@ -244,6 +360,9 @@ fn compile(
                             }
                         }
                         let bindings = codegen::Bindings {
+                            base,
+                            types: &scopes.types,
+                            source,
                             top,
                             unresolved,
                             helper_scope,
@@ -290,24 +409,36 @@ fn compile(
                     }
                     context.report.compiled += 1;
                     context.report.memo_slots += output.slots;
+                    if comments.is_some() {
+                        rewritten.push(root.span());
+                    }
                     edits.functions.insert(base.0 + offset, output);
                 }
                 Ok(_) => context.report.skipped += 1,
                 Err(errors) => {
+                    context.report.fatal =
+                        !opt_out && should_panic(&errors, context.options.panic_threshold);
                     context.report.diagnostics.extend(errors);
                     context.report.skipped += 1;
                 }
             }
         },
     )?;
-    if !edits.functions.is_empty() {
+    if context.report.fatal {
+        context.report.compiled = 0;
+        context.report.memo_slots = 0;
+    } else if !edits.functions.is_empty() {
+        if let Some(comments) = comments {
+            rewritten.sort_unstable_by_key(|s| s.lo);
+            super::comments::reattach(comments, &rewritten, &edits.functions);
+        }
         program.visit_mut_with(&mut edits);
         debug_assert!(
             edits.functions.is_empty() && edits.siblings.is_empty() && edits.pending.is_empty()
         );
         let js::Program::Module(module) = program else { unreachable!() };
         if context.report.memo_slots > 0 {
-            add_runtime(module, prefix, &runtime, top);
+            add_runtime(module, prefix, runtime_module(&context.options.target), &runtime, top);
         }
         module.body.extend(helpers);
     }
@@ -316,6 +447,7 @@ fn compile(
 
 #[derive(Default)]
 struct Replacements {
+    unresolved: SyntaxContext,
     functions: FxHashMap<u32, Output>,
     siblings: FxHashMap<u32, Vec<js::Stmt>>,
     pending: Vec<js::Stmt>,
@@ -360,19 +492,33 @@ impl VisitMut for Replacements {
     fn visit_mut_ts_module_decl(&mut self, _: &mut js::TsModuleDecl) {}
 
     fn visit_mut_function(&mut self, f: &mut js::Function) {
-        if let Some(out) = self.functions.remove(&f.span.lo.0) {
-            f.params = out.params.into_iter().map(Into::into).collect();
+        if let Some(mut out) = self.functions.remove(&f.span.lo.0) {
+            if out.slots > 0
+                && let Some(types) = &f.type_params
+            {
+                super::typescript::erase_generics(&mut out.body, types, self.unresolved);
+            }
+            super::typescript::replace_params(f, out.params, out.slots == 0);
             f.body = Some(out.body);
             if let Some(helpers) = self.siblings.remove(&f.span.lo.0) {
                 self.pending = helpers;
             }
+        } else {
+            f.visit_mut_children_with(self);
         }
     }
 
     fn visit_mut_arrow_expr(&mut self, f: &mut js::ArrowExpr) {
-        if let Some(out) = self.functions.remove(&f.span.lo.0) {
-            f.params = out.params;
+        if let Some(mut out) = self.functions.remove(&f.span.lo.0) {
+            if out.slots > 0
+                && let Some(types) = &f.type_params
+            {
+                super::typescript::erase_generics(&mut out.body, types, self.unresolved);
+            }
+            super::typescript::replace_arrow_params(f, out.params, out.slots == 0);
             *f.body = js::ArrowFunctionBody::FunctionBody(out.body);
+        } else {
+            f.visit_mut_children_with(self);
         }
     }
 }

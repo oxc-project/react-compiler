@@ -17,7 +17,72 @@ Class bodies, standalone object methods and TypeScript namespaces are excluded
 from root discovery. Roots use a default component environment. Function-level
 bailouts are reported to the callback. Module indexing failures stop traversal.
 
-## Experimental JavaScript and JSX output
+## Compiling a resolved ES module
+
+Use `compile` for JavaScript, JSX, TypeScript and TSX. Parse with SWC,
+passing the same `SingleThreadedComments` store to the parser, compiler,
+fixer and printer. Use SWC's TypeScript resolver mode for TS and TSX.
+
+```rust,ignore
+use swc_react_compiler::{compile, options::{CompilerTarget, PluginOptions}};
+
+let unresolved = Mark::new();
+let top = Mark::new();
+program = program.apply(resolver(unresolved, top, is_typescript));
+let options = PluginOptions {
+    target: CompilerTarget::Version("19".into()),
+    ..Default::default()
+};
+let report = compile(&mut program, &file, unresolved, top, options, Some(&comments))?;
+if report.fatal {
+    // Report the diagnostics to the host. The module is unchanged.
+    return Err(report.diagnostics);
+}
+program = program.apply(fixer(Some(&comments)));
+```
+
+Use the original SWC `SourceFile` and stay in the same `GLOBALS` context
+throughout. The adapter writes native, resolved nodes. No additional
+resolver pass is required. The caller owns printing and source maps.
+
+### Selection and options
+
+The default mode infers components and hooks, including direct callbacks to
+`memo` and `forwardRef` and components inside uncompiled functions. It checks
+parameter types, function names, calls, JSX and return values. Other modes
+include all-functions, annotation and syntax. Explicit `"use memo"` and
+`"use forget"` directives can opt functions in. SWC has no Flow component
+or hook declaration syntax.
+
+The adapter accepts the shared Rust `PluginOptions`. It passes the environment
+to the lowering and optimization passes once per file. Supported settings
+include React 17/18/19 or a custom runtime, opt-out directives, suppression
+rules, panic thresholds, client, SSR and lint modes, and `no_emit`. Lint
+mode leaves the program untouched. Static and dynamic gating, hook guards,
+instrumentation and source hash resets return an error before any mutation.
+
+### Types, comments and source maps
+
+Like OXC, SWC keeps the signature of an uncached root, including generics,
+optional parameters, rest types and return types. Memoized roots lose that
+signature. The emitter carries native type assertions, `satisfies`, const
+assertions and supported enums through the shared IR by source location.
+The output is intended for bundlers that strip types after compilation.
+Erasing a signature can leave type references in a cast without a declaration.
+Type-check the original input.
+
+Supply comments to enable ESLint, Oxlint and Flow suppressions. Comments
+inside replaced bodies can move to a nearby statement when their original
+anchor disappears. Exact placement and the meaning of location-sensitive
+printer directives are not guaranteed. Passing `None` avoids comment work.
+
+Original and rewritten nodes with source locations use absolute SWC spans.
+Synthetic cache bookkeeping may have no location. To emit a source map,
+supply a mappings buffer to `JsWriter` and use `SourceMap::build_source_map`
+on the host's original map. See the [working example](../../tasks/frontend-poc/src/bin/configured.rs)
+for the printer and lookup checks.
+
+## Explicit selection and all-functions shortcuts
 
 `compile_components` runs the shared compiler and builds SWC nodes directly.
 Use this on a freshly parsed, resolved ES module before other transforms.
@@ -66,15 +131,10 @@ semantics of a forwarded ref. Function-level opt-outs still run validation
 and discard the rewrite. Use this mode only where compiling all eligible
 functions is appropriate. It can introduce a cache hook in a utility function.
 
-Both entry points use the shared closure outlining analysis. Helpers for
+All entry points use the shared closure outlining analysis. Helpers for
 declarations stay in the original statement list, while expression roots
 append helpers at module scope. The emitter supports object methods, JSX
 including FBT, and JavaScript strings containing lone surrogates.
-
-These experimental APIs use default compiler settings. Automatic selection
-in inference mode, plugin configuration, suppression comments, source maps
-and comment preservation are outside their scope. Use `lower_program` for
-TypeScript analysis. The output path does not preserve type annotations.
 
 The [differential runners](../../tasks/frontend-poc/) compare HIR and native
 output against OXC.

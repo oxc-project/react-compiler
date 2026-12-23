@@ -86,8 +86,11 @@ impl<'a> Statement<'a> for Stmt<'a> {
             S::Decl(
                 swc::Decl::TsInterface(_) | swc::Decl::TsTypeAlias(_) | swc::Decl::TsModule(_),
             ) => Ok(()),
-            S::Decl(swc::Decl::TsEnum(_)) => {
+            S::Decl(swc::Decl::TsEnum(decl)) => {
                 let skip = builder.scope().unsafe_enums.contains(&loc.start);
+                if !skip {
+                    builder.scope().types.borrow_mut().enums.insert(loc.start, decl.clone());
+                }
                 react_compiler_core::frontend::enum_declaration(builder, loc, skip)
             }
             S::Decl(swc::Decl::Using(u)) => {

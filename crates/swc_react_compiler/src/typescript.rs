@@ -67,6 +67,7 @@ pub fn cast<'a>(
         }
         _ => unreachable!(),
     };
+    builder.scope().types.borrow_mut().casts.insert(span(ty, base).start, ty.clone());
     type_cast(builder, Expression::Node(inner, base), loc, span(ty, base), category(ty), satisfies)
 }
 
@@ -165,4 +166,93 @@ pub fn target_span(left: &swc_ecma_ast::SimpleAssignTarget, base: u32) -> Span {
         e = &p.expr;
     }
     span(e, base)
+}
+
+use swc_ecma_ast as js;
+
+// Restore signature metadata positionally on uncached functions, like
+// OXC's copy_param_ts_metadata. Memoized functions erase the signature.
+fn restore(pat: &mut js::Pat, source: &mut js::Pat) {
+    let (ty, optional) = match source {
+        js::Pat::Assign(a) => return restore(pat, &mut a.left),
+        js::Pat::Ident(p) => (p.type_ann.take(), p.optional),
+        js::Pat::Object(p) => (p.type_ann.take(), p.optional),
+        js::Pat::Array(p) => (p.type_ann.take(), p.optional),
+        js::Pat::Rest(p) => (p.type_ann.take(), false),
+        _ => return,
+    };
+    if let js::Pat::Ident(p) = pat {
+        p.type_ann = ty;
+        p.optional = optional;
+    } else if let js::Pat::Rest(p) = pat {
+        p.type_ann = ty;
+    }
+}
+
+pub fn replace_params(f: &mut js::Function, params: Vec<js::Pat>, keep: bool) {
+    let mut original = std::mem::take(&mut f.params).into_iter();
+    if !keep {
+        f.type_params = None;
+        f.this_param = None;
+        f.return_type = None;
+    }
+    f.params = params
+        .into_iter()
+        .map(|pat| {
+            let mut param = js::Param::from(pat);
+            if keep && let Some(mut old) = original.next() {
+                restore(&mut param.pat, &mut old.pat);
+                param.decorators = old.decorators;
+            }
+            param
+        })
+        .collect();
+}
+
+pub fn replace_arrow_params(f: &mut js::ArrowExpr, mut params: Vec<js::Pat>, keep: bool) {
+    if keep {
+        for (new, old) in params.iter_mut().zip(&mut f.params) {
+            restore(new, old);
+        }
+    } else {
+        f.type_params = None;
+        f.return_type = None;
+    }
+    f.params = params;
+}
+
+// Keep only the opaque pieces referenced from HIR. Copy each native
+// subtree once, then transfer ownership when its instruction is emitted.
+#[derive(Default)]
+pub struct Preserved {
+    pub casts: rustc_hash::FxHashMap<u32, Box<TsType>>,
+    pub enums: rustc_hash::FxHashMap<u32, Box<js::TsEnumDecl>>,
+}
+impl Preserved {
+    pub fn clear(&mut self) {
+        self.casts.clear();
+        self.enums.clear();
+    }
+}
+
+// Casts survive signature erasure. A reference to an erased type parameter
+// must not retain a binding to a declaration no longer in the program.
+pub fn erase_generics(
+    body: &mut js::FunctionBody,
+    types: &js::TsTypeParamDecl,
+    unresolved: swc_common::SyntaxContext,
+) {
+    use swc_ecma_visit::{VisitMut, VisitMutWith};
+    struct Erase<'a>(&'a js::TsTypeParamDecl, swc_common::SyntaxContext);
+    impl VisitMut for Erase<'_> {
+        fn visit_mut_ts_type_ref(&mut self, reference: &mut js::TsTypeRef) {
+            if let TsEntityName::Ident(id) = &mut reference.type_name
+                && self.0.params.iter().any(|p| p.name.to_id() == id.to_id())
+            {
+                id.ctxt = self.1;
+            }
+            reference.visit_mut_children_with(self);
+        }
+    }
+    body.visit_mut_with(&mut Erase(types, unresolved));
 }

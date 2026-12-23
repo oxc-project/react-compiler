@@ -19,6 +19,36 @@ pub enum Root<'a> {
     Arrow(&'a swc::ArrowExpr),
 }
 
+impl Root<'_> {
+    pub fn span(self) -> swc_common::Span {
+        match self {
+            Self::Arrow(a) => a.span,
+            Self::Expression(f) => f.function.span,
+            Self::Declaration(f, _) => f.span,
+        }
+    }
+
+    pub fn directives(&self) -> impl Iterator<Item = &str> {
+        let body = match self {
+            Self::Arrow(a) => match &*a.body {
+                swc::ArrowFunctionBody::Expr(_) => None,
+                swc::ArrowFunctionBody::FunctionBody(b) => Some(b),
+            },
+            Self::Expression(f) => f.function.body.as_ref(),
+            Self::Declaration(f, _) => f.body.as_ref(),
+        };
+        body.into_iter().flat_map(|b| &b.stmts).map_while(|stmt| {
+            if let swc::Stmt::Expr(e) = stmt
+                && let swc::Expr::Lit(swc::Lit::Str(s)) = &*e.expr
+            {
+                s.value.as_str()
+            } else {
+                None
+            }
+        })
+    }
+}
+
 pub fn arrow<'a>(
     scopes: &SwcScopes<'a>,
     arrow: &'a swc::ArrowExpr,

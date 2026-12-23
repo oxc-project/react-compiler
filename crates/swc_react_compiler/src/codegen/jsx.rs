@@ -121,9 +121,14 @@ impl Backend<'_, '_> {
                         expr: self.place(argument)?,
                     })
                 }
-                JsxAttribute::Attribute { name, place, .. } => {
+                JsxAttribute::Attribute { name, place, name_span } => {
                     let name = namespace(name).map_or_else(
-                        || js::JSXAttrName::Ident(name.as_str().into()),
+                        || {
+                            js::JSXAttrName::Ident(js::IdentName::new(
+                                name.as_str().into(),
+                                self.bindings.span(*name_span),
+                            ))
+                        },
                         js::JSXAttrName::JSXNamespacedName,
                     );
                     let value = Some(match *self.place(place)? {

@@ -14,6 +14,7 @@ pub mod react_compiler_typeinference;
 pub mod react_compiler_utils;
 pub mod react_compiler_validation;
 pub mod scope;
+pub mod suppression;
 
 pub use react_compiler_hir::environment_config::EnvironmentConfig;
 pub use react_compiler_utils::FxIndexMap;

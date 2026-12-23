@@ -20,7 +20,7 @@ oxc_parser = { workspace = true }
 oxc_semantic = { workspace = true }
 oxc_span = { workspace = true }
 oxc_syntax = { workspace = true }
-swc_common = { workspace = true }
+swc_common = { workspace = true, features = ["sourcemap"] }
 swc_ecma_ast = { workspace = true }
 swc_ecma_visit = { workspace = true }
 swc_ecma_codegen = { workspace = true }

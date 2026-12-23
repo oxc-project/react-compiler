@@ -91,6 +91,9 @@ fn declaration(kind: VarDeclKind, name: Pat, init: Option<Box<Expr>>) -> Box<js:
 /// SSA versions of a binding share a declaration ID. Keeping the context
 /// here also connects reads in nested functions to their outer declaration.
 pub(super) struct Bindings<'e> {
+    pub(super) base: swc_common::BytePos,
+    pub(super) types: &'e std::cell::RefCell<super::typescript::Preserved>,
+    pub(super) source: &'e str,
     pub(super) top: SyntaxContext,
     pub(super) unresolved: SyntaxContext,
     pub(super) helper_scope: SyntaxContext,
@@ -102,6 +105,14 @@ pub(super) struct Bindings<'e> {
 }
 
 impl Bindings<'_> {
+    fn span(&self, span: Option<Span>) -> swc_common::Span {
+        let Some(span) = span.filter(|s| s.end > s.start) else { return SP };
+        swc_common::Span::new(
+            self.base + swc_common::BytePos(span.start),
+            self.base + swc_common::BytePos(span.end),
+        )
+    }
+
     fn fresh(&self) -> SyntaxContext {
         SyntaxContext::empty().apply_mark(Mark::fresh(self.top.outer()))
     }
@@ -398,7 +409,9 @@ impl<'a> Backend<'a, '_> {
     }
 
     fn binding(&self, p: &Place) -> Result<Pat> {
-        Ok(self.local(p.identifier)?.into())
+        let mut id = self.local(p.identifier)?;
+        id.span = self.bindings.span(p.span);
+        Ok(id.into())
     }
 
     fn function(&mut self, func: &ReactiveFunction<'a>, runtime: Option<&str>) -> Result<Output> {
@@ -604,7 +617,9 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
                 Temp::Text(text) => string(text),
             });
         }
-        Ok(Box::new(Expr::Ident(self.local(p.identifier)?)))
+        let mut id = self.local(p.identifier)?;
+        id.span = self.bindings.span(p.span);
+        Ok(Box::new(Expr::Ident(id)))
     }
 
     fn instruction(&mut self, instr: &ReactiveInstruction<'a>) -> Result<Option<Stmt>> {
@@ -617,7 +632,23 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
             return Ok(None);
         }
         if let ReactiveValue::Instruction(InstructionValue::Debugger { .. }) = &instr.value {
-            return Ok(Some(Stmt::Debugger(js::DebuggerStmt { span: SP })));
+            return Ok(Some(Stmt::Debugger(js::DebuggerStmt {
+                span: self.bindings.span(instr.span),
+            })));
+        }
+        if let ReactiveValue::Instruction(InstructionValue::TSEnumDeclaration {
+            declaration: PreservedEnum::Frontend(loc),
+            ..
+        }) = &instr.value
+        {
+            let decl = self
+                .bindings
+                .types
+                .borrow_mut()
+                .enums
+                .remove(&loc.start)
+                .ok_or_else(|| unsupported("missing enum"))?;
+            return Ok(Some(Stmt::Decl(js::Decl::TsEnum(decl))));
         }
         if let ReactiveValue::Instruction(InstructionValue::JSXText { value, .. }) = &instr.value
             && let Some(dest) = instr.lvalue
@@ -629,7 +660,11 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
             return Ok(None);
         }
         let expr = self.value(&instr.value)?;
-        emit_value(self, instr, expr)
+        let mut stmt = emit_value(self, instr, expr)?;
+        if let Some(s) = &mut stmt {
+            set_statement_span(s, self.bindings.span(instr.span));
+        }
+        Ok(stmt)
     }
 
     fn store(
@@ -822,6 +857,7 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
                 Stmt::ForOf(js::ForOfStmt { span: SP, is_await: false, left, right, body })
             }
         };
+        set_statement_span(&mut stmt, self.bindings.span(Some(term.span)));
         self.scope = outer;
         if let Some(label) = term.label.as_ref().filter(|l| !l.implicit) {
             if let Stmt::Block(block) = &mut stmt
@@ -838,6 +874,26 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
         }
         body.0.stmts.push(stmt);
         Ok(())
+    }
+}
+
+fn set_statement_span(stmt: &mut Stmt, span: swc_common::Span) {
+    match stmt {
+        Stmt::Decl(js::Decl::Var(v)) => v.span = span,
+        Stmt::Expr(e) => e.span = span,
+        Stmt::Return(s) => s.span = span,
+        Stmt::Throw(s) => s.span = span,
+        Stmt::If(s) => s.span = span,
+        Stmt::Switch(s) => s.span = span,
+        Stmt::For(s) => s.span = span,
+        Stmt::While(s) => s.span = span,
+        Stmt::DoWhile(s) => s.span = span,
+        Stmt::Break(s) => s.span = span,
+        Stmt::Continue(s) => s.span = span,
+        Stmt::ForOf(s) => s.span = span,
+        Stmt::ForIn(s) => s.span = span,
+        Stmt::Try(s) => s.span = span,
+        _ => {}
     }
 }
 

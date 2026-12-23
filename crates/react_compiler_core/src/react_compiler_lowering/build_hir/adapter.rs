@@ -47,7 +47,15 @@ impl<'a> Context<'a> {
     pub fn new(allocator: &'a Allocator) -> Self {
         let template =
             CompiledEnvironmentTemplate::for_file(EnvironmentConfig::default(), allocator, false);
-        let mut env = Environment::from_template(allocator, &template);
+        Self::from_template(allocator, &template)
+    }
+
+    /// Share a file's configuration and registries across independent root arenas.
+    pub fn from_template(
+        allocator: &'a Allocator,
+        template: &CompiledEnvironmentTemplate<'a>,
+    ) -> Self {
+        let mut env = Environment::from_template(allocator, template);
         env.fn_type = ReactFunctionType::Component;
         env.allow_outer_lexical_outlining = true;
         Self {

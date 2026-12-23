@@ -1,6 +1,7 @@
 //! Native SWC lowering and experimental component emission.
 mod aggregates;
 mod codegen;
+mod comments;
 mod compile;
 mod discovery;
 mod functions;
@@ -11,7 +12,13 @@ mod statements;
 mod syntax;
 mod typescript;
 
-pub use compile::{CompileReport, compile_all, compile_components};
+pub use compile::{CompileReport, compile, compile_all, compile_components};
+use options::CompilationMode;
+use react_compiler_core::react_compiler_hir::{
+    ReactFunctionType,
+    environment::{CompiledEnvironmentTemplate, OutputMode},
+};
+pub use react_compiler_core::{EnvironmentConfig, options};
 
 use oxc_allocator::Allocator;
 use oxc_diagnostics::OxcDiagnostic;
@@ -95,12 +102,18 @@ impl Visit for ModuleBindings<'_, '_> {
     }
 }
 
+struct Settings<'a> {
+    mode: Option<CompilationMode>,
+    output: OutputMode,
+    template: CompiledEnvironmentTemplate<'a>,
+}
+
 struct ModuleRoots<'a, F, S> {
     scopes: SwcScopes<'a>,
     base: u32,
     visit: F,
     select: S,
-    all: bool,
+    settings: Settings<'a>,
 }
 
 impl<
@@ -125,12 +138,36 @@ impl<
         if !(self.select)(start - self.base) {
             return;
         }
+        let kind = if let Some(mode) = self.settings.mode {
+            let kind = discovery::kind(root, name, wrapper);
+            if mode != CompilationMode::All
+                && (mode != CompilationMode::Infer || kind == ReactFunctionType::Other)
+                && !root.directives().any(|d| matches!(d, "use memo" | "use forget"))
+            {
+                // An unselected function may still contain a component or hook.
+                let ctxt = match root {
+                    Root::Declaration(f, _) => f.ctxt,
+                    Root::Expression(f) => f.function.ctxt,
+                    Root::Arrow(a) => a.ctxt,
+                };
+                self.scopes.enclosing.push(ctxt);
+                match root {
+                    Root::Declaration(f, _) => f.visit_children_with(self),
+                    Root::Expression(f) => f.function.visit_children_with(self),
+                    Root::Arrow(a) => a.visit_children_with(self),
+                }
+                self.scopes.enclosing.pop();
+                return;
+            }
+            kind
+        } else {
+            ReactFunctionType::Component
+        };
         let (scopes, base) = (&mut self.scopes, self.base);
         let allocator = Allocator::default();
-        let mut ctx = Context::new(&allocator);
-        if self.all {
-            ctx.env.fn_type = discovery::kind(root, name, wrapper);
-        }
+        let mut ctx = Context::from_template(&allocator, &self.settings.template);
+        ctx.env.fn_type = kind;
+        ctx.env.output_mode = self.settings.output;
         let hir = (|| {
             scopes.index_captures(root, base, &mut ctx).map_err(OxcDiagnostic::error)?;
             match root {
@@ -158,13 +195,24 @@ impl<
 {
     fn visit_class(&mut self, _: &swc::Class) {}
     fn visit_ts_module_decl(&mut self, _: &swc::TsModuleDecl) {}
-    fn visit_method_prop(&mut self, _: &swc::MethodProp) {}
+    fn visit_method_prop(&mut self, method: &swc::MethodProp) {
+        if self.settings.mode.is_some_and(|m| m != CompilationMode::All) {
+            self.scopes.enclosing.push(method.function.ctxt);
+            method.function.visit_children_with(self);
+            self.scopes.enclosing.pop();
+        }
+    }
+    fn visit_block_stmt(&mut self, block: &swc::BlockStmt) {
+        self.scopes.enclosing.push(block.ctxt);
+        block.visit_children_with(self);
+        self.scopes.enclosing.pop();
+    }
     fn visit_setter_prop(&mut self, _: &swc::SetterProp) {}
     fn visit_getter_prop(&mut self, _: &swc::GetterProp) {}
     // All-functions mode follows OXC's program-scope restriction. The
     // explicit selector and the HIR runner keep their wider traversal.
     fn visit_stmt(&mut self, stmt: &swc::Stmt) {
-        if self.all
+        if self.settings.mode == Some(CompilationMode::All)
             && matches!(
                 stmt,
                 swc::Stmt::Block(_)
@@ -182,19 +230,19 @@ impl<
     }
     fn visit_assign_expr(&mut self, expr: &swc::AssignExpr) {
         // The all-mode discovery walk only checks the RHS for candidates.
-        if self.all {
+        if self.settings.mode.is_some() {
             expr.right.visit_with(self);
         } else {
             expr.visit_children_with(self);
         }
     }
     fn visit_assign_pat_prop(&mut self, prop: &swc::AssignPatProp) {
-        if !self.all {
+        if self.settings.mode != Some(CompilationMode::All) {
             prop.visit_children_with(self);
         }
     }
     fn visit_var_declarator(&mut self, var: &swc::VarDeclarator) {
-        if self.all
+        if self.settings.mode.is_some()
             && let (swc::Pat::Ident(id), Some(init)) = (&var.name, &var.init)
             && self.direct(init, Some(&id.sym), false)
         {
@@ -203,7 +251,7 @@ impl<
         var.visit_children_with(self);
     }
     fn visit_call_expr(&mut self, call: &swc::CallExpr) {
-        if self.all && discovery::wrapper(call) {
+        if self.settings.mode.is_some() && discovery::wrapper(call) {
             for arg in &call.args {
                 if !self.direct(&arg.expr, None, true) {
                     arg.visit_with(self);
@@ -244,11 +292,16 @@ pub fn lower_program(
     source: &str,
     mut visit: impl for<'a> FnMut(u32, Context<'a>, LowerInnerResult<'a>),
 ) -> Result<(), OxcDiagnostic> {
+    let allocator = Allocator::default();
     lower_selected(
         program,
         base,
         source,
-        false,
+        Settings {
+            mode: None,
+            output: OutputMode::Client,
+            template: CompiledEnvironmentTemplate::for_file(Default::default(), &allocator, false),
+        },
         |_| true,
         |offset, _, _, ctx, hir| visit(offset, ctx, hir),
     )
@@ -258,7 +311,7 @@ fn lower_selected(
     program: &swc::Program,
     base: swc_common::BytePos,
     source: &str,
-    all: bool,
+    settings: Settings<'_>,
     select: impl FnMut(u32) -> bool,
     visit: impl for<'a> FnMut(u32, Root<'_>, &mut SwcScopes<'_>, Context<'a>, LowerInnerResult<'a>),
 ) -> Result<(), OxcDiagnostic> {
@@ -283,6 +336,6 @@ fn lower_selected(
         return Err(OxcDiagnostic::error(error));
     }
 
-    program.visit_with(&mut ModuleRoots { scopes, base: base.0, select, visit, all });
+    program.visit_with(&mut ModuleRoots { scopes, base: base.0, select, visit, settings });
     Ok(())
 }

@@ -1,4 +1,4 @@
-//! JS/JSX function kinds for all-functions mode. In particular, the second
+//! Component and hook discovery for JavaScript and TypeScript. In particular, the second
 //! parameter of an ordinary function must not be treated as a forwarded ref.
 use super::functions::Root;
 use react_compiler_core::react_compiler_hir::{
@@ -12,7 +12,7 @@ fn upper(name: &str) -> bool {
 }
 
 fn valid_params<'a>(mut params: impl ExactSizeIterator<Item = &'a js::Pat>) -> bool {
-    if params.len() > 2 || matches!(params.next(), Some(js::Pat::Rest(_))) {
+    if params.len() > 2 || params.next().is_some_and(|p| !valid_props(p)) {
         return false;
     }
     match params.next() {
@@ -20,6 +20,36 @@ fn valid_params<'a>(mut params: impl ExactSizeIterator<Item = &'a js::Pat>) -> b
         Some(js::Pat::Ident(id)) => id.sym.contains("ref") || id.sym.contains("Ref"),
         _ => false,
     }
+}
+
+fn valid_props(pat: &js::Pat) -> bool {
+    use js::{TsKeywordTypeKind::*, TsType::*};
+    let ann = match pat {
+        js::Pat::Ident(p) => &p.type_ann,
+        js::Pat::Array(p) => &p.type_ann,
+        js::Pat::Object(p) => &p.type_ann,
+        js::Pat::Assign(p) => return valid_props(&p.left),
+        js::Pat::Rest(_) => return false,
+        _ => return true,
+    };
+    !matches!(
+        ann.as_ref().map(|a| &*a.type_ann),
+        Some(
+            TsArrayType(_)
+                | TsFnOrConstructorType(_)
+                | TsLitType(_)
+                | TsTupleType(_)
+                | TsKeywordType(js::TsKeywordType {
+                    kind: TsBigIntKeyword
+                        | TsBooleanKeyword
+                        | TsNeverKeyword
+                        | TsNumberKeyword
+                        | TsStringKeyword
+                        | TsSymbolKeyword,
+                    ..
+                })
+        )
+    )
 }
 
 fn non_node(value: &js::Expr) -> bool {

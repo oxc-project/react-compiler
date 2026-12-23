@@ -32,11 +32,44 @@ The shared [emitter](../../crates/react_compiler_core/src/codegen.rs) uses
 static dispatch. Each adapter builds its own AST directly. See the
 [SWC API and limitations](../../crates/swc_react_compiler/README.md).
 
+## Inference, TypeScript and configuration
+
+```sh
+cargo run --locked -p frontend-poc --bin configured
+```
+
+The [configured runner](src/bin/configured.rs) compares 1,852 JS/JSX modules
+in inference mode and 312 TS/TSX modules in both inference and all-functions
+modes. Inputs must parse as ES modules. Both compilers receive the same
+options, including real comments for suppression handling. Test pragmas
+are ordinary comments. Checks cover compiled roots, slots, diagnostic messages,
+fatal status, output syntax and resolved SWC binding identities.
+
+| Language | Mode  | Modules | Compiled roots | Memo slots |
+| -------- | ----- | ------: | -------------: | ---------: |
+| JS/JSX   | Infer |   1,852 |            787 |      4,545 |
+| TS/TSX   | Infer |     312 |            163 |        591 |
+| TS/TSX   | All   |     312 |            270 |        955 |
+
+The comparison prints both results with OXC after parsing and checking the
+output. If the SWC fixer changes untouched code, the runner also tries the
+same SWC fixer and printer on the reference output. This catches changes such
+as redundant IIFE parentheses or unused literals in a sequence. The default all-functions
+benchmark retains its stricter comparison.
+
+The [configuration fixture](codegen/configured.tsx) exercises React versions,
+a custom runtime, opt-ins, opt-outs, annotation, syntax, SSR, lint, environment
+settings and fatal suppression errors. The runner checks six comments and
+looks up original positions in an SWC source map for a generated call, JSX
+tag and untouched return. The [type fixture](codegen/types.ts) covers
+signatures and assertions. The checks do not type-check generated code.
+
 ## Native OXC, native SWC and the text round trip
 
 ```sh
 cargo build --locked --release -p frontend-poc --bin bench_frontends
 python3 tasks/frontend-poc/bench_frontends.py --runs 4 --samples 16
+python3 tasks/frontend-poc/bench_frontends.py --infer --runs 4 --samples 16
 ```
 
 [The Rust driver](src/bin/bench_frontends.rs) times the same source strings
@@ -106,8 +139,16 @@ have no successful rewrites. All 34 focused fixtures and all five generated
 workloads also qualify. Matching here does not establish identical source
 locations or runtime behavior on every input.
 
-The corpus uses all-functions mode on both frontends. Generated modules
-and the focused selection fixture use OXC inference and explicit SWC offsets.
+By default the corpus uses all-functions mode on both frontends.
+Pass `--infer` to measure automatic selection on the corpus. The inference
+run verifies 650 rewritten and 1,202 unchanged modules. Both parsers skip
+comments during timing, so two roots with Flow suppressions also compile
+(789 roots and 4,547 slots). In addition to the default export case, three
+inference inputs match after applying SWC's fixer to the reference. The
+runner lists each affected filename before timing.
+
+Generated modules and the focused selection fixture use inference on both
+frontends.
 In the sparse module only the final 20 of 200 functions have uppercase names.
 The timings exclude disk I/O, comment preservation, source maps and preflight
 checks. They cover JS and JSX with default compiler options.
@@ -119,7 +160,32 @@ sum the rewritten and unchanged batches within each sample before computing
 medians. Time saved is the median of `100 × (1 − native SWC / bridge)` for
 paired samples. Positive values favor native SWC.
 
-### Full JS/JSX corpus on arm64 macOS
+### Configured SWC frontend on arm64 macOS
+
+Rust 1.100.1, workspace release profile, 64 paired measurements in four
+processes for each mode. Times are median milliseconds for the same 1,852
+modules. Savings are paired medians relative to each text round trip.
+
+| Mode  | Measurement   |     OXC |     SWC |  Bridge | Deferred | Saved vs Bridge | Saved vs Deferred |
+| ----- | ------------- | ------: | ------: | ------: | -------: | --------------: | ----------------: |
+| Infer | End to end    |  95.021 | 105.323 | 126.481 |  125.016 |          16.60% |            15.73% |
+| Infer | From host AST |  83.992 |  89.824 | 111.749 |  111.853 |          19.56% |            19.68% |
+| All   | End to end    | 160.872 | 175.701 | 196.721 |  195.409 |          10.71% |            10.04% |
+| All   | From host AST | 147.719 | 157.773 | 180.285 |  180.619 |          12.51% |            12.64% |
+
+In inference mode the middle 50% of paired savings against Bridge was
+16.42–16.96% end to end and 19.36–19.90% from the host AST. Native SWC
+saved 11.60% end to end for rewritten modules and 32.11% for unchanged
+modules, where the text round trip accounts for more of the work.
+
+For all-functions mode, the previous run measured 163.911 ms for OXC
+and 177.759 ms for SWC end to end. The runs used the same inputs but
+were recorded separately. Small changes between runs can reflect machine load.
+
+### Full JS/JSX corpus at `974a837` on arm64 macOS
+
+This revision used explicit SWC offsets for the generated inputs and the
+focused selection fixture.
 
 Rust 1.100.1, workspace release profile, 64 measured samples per path in
 four processes. Times are median milliseconds per batch. The middle 50%

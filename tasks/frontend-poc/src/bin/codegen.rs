@@ -1,4 +1,5 @@
 //! Compare native output through one printer, in the test harness only.
+use frontend_poc::bindings::check_bindings;
 use oxc_allocator::Allocator;
 use oxc_codegen::Codegen;
 use oxc_parser::Source;
@@ -6,11 +7,10 @@ use oxc_react_compiler::{CompilationMode, CompileResult, PluginOptions, compile}
 use oxc_semantic::SemanticBuilder;
 use oxc_span::SourceType;
 use std::{fs, path::Path};
-use swc_common::{FileName, GLOBALS, Globals, Mark, SourceMap, SyntaxContext};
+use swc_common::{FileName, GLOBALS, Globals, Mark, SourceMap};
 use swc_ecma_ast as js;
 use swc_ecma_parser::{EsSyntax, Syntax, parse_file_as_module};
 use swc_ecma_transforms_base::{fixer::fixer, resolver};
-use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 fn oxc(source: &str, transform: bool, mode: CompilationMode) -> String {
     let alloc = Allocator::default();
@@ -34,50 +34,6 @@ fn oxc(source: &str, transform: bool, mode: CompilationMode) -> String {
         }
     }
     Codegen::new().build(&program).code
-}
-
-// The second resolution exists only as a test oracle. Walk every context,
-// including function and block scopes. Local marks are allocated afresh so
-// compare their equivalence classes, pinning the three well-known contexts.
-fn check_bindings(name: &str, program: &js::Program, unresolved: Mark, top: Mark) {
-    struct Clear;
-    impl VisitMut for Clear {
-        fn visit_mut_syntax_context(&mut self, c: &mut SyntaxContext) {
-            *c = SyntaxContext::empty();
-        }
-    }
-    #[derive(Default)]
-    struct Contexts(Vec<SyntaxContext>);
-    impl Visit for Contexts {
-        fn visit_syntax_context(&mut self, c: &SyntaxContext) {
-            self.0.push(*c);
-        }
-    }
-    let mut copy = program.clone();
-    copy.visit_mut_with(&mut Clear);
-    let reference = copy.apply(resolver(unresolved, top, false));
-    let mut actual = Contexts::default();
-    let mut expected = Contexts::default();
-    program.visit_with(&mut actual);
-    reference.visit_with(&mut expected);
-    assert_eq!(actual.0.len(), expected.0.len());
-    let mut forward = react_compiler_core::FxIndexMap::default();
-    let mut reverse = react_compiler_core::FxIndexMap::default();
-    for c in [
-        SyntaxContext::empty(),
-        SyntaxContext::empty().apply_mark(unresolved),
-        SyntaxContext::empty().apply_mark(top),
-    ] {
-        forward.insert(c, c);
-        reverse.insert(c, c);
-    }
-    for (i, (a, b)) in actual.0.iter().copied().zip(expected.0.iter().copied()).enumerate() {
-        assert_eq!(
-            (*forward.entry(a).or_insert(b), *reverse.entry(b).or_insert(a)),
-            (b, a),
-            "{name} at syntax context {i}"
-        );
-    }
 }
 
 fn check_runtime(code: &str, checks: &str) {
@@ -128,7 +84,7 @@ fn corpus_bindings(dir: &Path) {
             )
             .unwrap();
             if selected_report.compiled > 0 {
-                check_bindings(&path.display().to_string(), &selected, unresolved, top);
+                check_bindings(&path.display().to_string(), &selected, unresolved, top, false);
             }
             let report = swc_react_compiler::compile_all(
                 &mut program,
@@ -141,7 +97,7 @@ fn corpus_bindings(dir: &Path) {
             if report.compiled > 0 {
                 modules += 1;
                 roots += report.compiled;
-                check_bindings(&path.display().to_string(), &program, unresolved, top);
+                check_bindings(&path.display().to_string(), &program, unresolved, top, false);
             }
         });
     }
@@ -225,7 +181,7 @@ fn main() {
             if let Some(original) = unchanged {
                 assert_eq!(first_item(&program), original);
             }
-            check_bindings(name, &program, unresolved, top_level);
+            check_bindings(name, &program, unresolved, top_level, false);
             (report, swc_ecma_codegen::to_code(&program.apply(fixer(None))))
         });
         let skip = matches!(name, "opt-out" | "file-opt-out");

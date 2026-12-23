@@ -23,6 +23,8 @@ struct Symbol<'a> {
 
 #[derive(Default)]
 pub struct SwcScopes<'a> {
+    // Lexical scopes crossed during inference outside the compiled root.
+    pub enclosing: Vec<swc_common::SyntaxContext>,
     // References to bindings outside this root, including enclosing blocks.
     pub external: rustc_hash::FxHashMap<swc_atoms::Atom, swc_common::SyntaxContext>,
     pub source: &'a str,
@@ -34,6 +36,7 @@ pub struct SwcScopes<'a> {
     // SWC leaves lowercase JSX tag names unresolved. Remember only the
     // scopes needed for fbt/fbs validation, including forward declarations.
     pub fbt_scopes: FxIndexMap<u32, ScopeId>,
+    pub types: std::cell::RefCell<super::typescript::Preserved>,
     pub unsafe_enums: Vec<u32>,
     pub hoists: FxIndexMap<u32, Vec<(SymbolId, Span)>>,
 }
@@ -121,6 +124,7 @@ impl<'a> SwcScopes<'a> {
             scopes: self,
             base,
             current: ROOT,
+            outer: None,
             declarations: Vec::new(),
             captures: FxIndexMap::default(),
             frames: vec![Frame::new(ROOT)],
@@ -152,6 +156,7 @@ impl<'a> SwcScopes<'a> {
         self.symbols.truncate(self.bindings[0].len());
         self.functions.clear();
         self.unsafe_enums.clear();
+        self.types.get_mut().clear();
         self.fbt_scopes.clear();
         self.hoists.clear();
     }
@@ -245,6 +250,7 @@ struct Captures<'s, 'a> {
     scopes: &'s mut SwcScopes<'a>,
     base: u32,
     current: ScopeId,
+    outer: Option<ScopeId>,
     declarations: Vec<(SymbolId, Span)>,
     captures: FxIndexMap<(ScopeId, SymbolId), Span>,
     frames: Vec<Frame>,
@@ -378,10 +384,27 @@ impl Captures<'_, '_> {
     }
 
     fn reference(&mut self, id: &swc::Ident, loc: Span, jsx_tag: bool) {
-        let Some(index) = self.scopes.symbols.get_index_of(&id.to_id()) else { return };
+        let Some(index) = self.scopes.symbols.get_index_of(&id.to_id()) else {
+            // An inferred root can be nested inside an uncompiled function.
+            // Its enclosing bindings already have their resolver contexts.
+            if self.scopes.enclosing.contains(&id.ctxt) {
+                let outer = *self.outer.get_or_insert_with(|| {
+                    let scope = ScopeId::new(self.scopes.parents.len());
+                    self.scopes.parents.push(ROOT);
+                    self.scopes.bindings.push(Vec::new());
+                    self.frames.push(Frame::new(scope));
+                    scope
+                });
+                if let Err(err) = self.scopes.bind(id, outer, BindingKind::Local) {
+                    self.error = Some(err);
+                }
+                self.scopes.external.insert(id.sym.clone(), id.ctxt);
+            }
+            return;
+        };
         let symbol = SymbolId::new(index);
         let owner = self.scopes.symbol_scope(symbol);
-        if owner == ROOT {
+        if owner == ROOT || self.outer == Some(owner) {
             self.scopes.external.insert(id.sym.clone(), id.ctxt);
             return;
         }
@@ -415,6 +438,7 @@ impl Captures<'_, '_> {
 impl Visit for Captures<'_, '_> {
     // Type references (including typeof queries) do not read runtime bindings.
     fn visit_ts_enum_decl(&mut self, declaration: &swc::TsEnumDecl) {
+        self.scopes.external.insert(declaration.id.sym.clone(), declaration.id.ctxt);
         // Opaque enums cannot safely lose a block scope or hide reads of
         // local bindings from the optimizer. Do not emit captures for them.
         struct LocalUse<'a, 'b> {

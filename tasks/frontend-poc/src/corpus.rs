@@ -67,21 +67,25 @@ pub fn read() -> Vec<String> {
 /// All JavaScript inputs, including intentionally invalid syntax. Each
 /// harness filters parse failures with its own parser configuration.
 pub fn javascript_files(dir: &Path) -> Vec<std::path::PathBuf> {
-    fn files(dir: &Path, paths: &mut Vec<std::path::PathBuf>) {
+    module_files(dir, false)
+}
+
+pub fn module_files(dir: &Path, ts: bool) -> Vec<std::path::PathBuf> {
+    fn files(dir: &Path, paths: &mut Vec<std::path::PathBuf>, ts: bool) {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
-                files(&path, paths);
+                files(&path, paths, ts);
             } else if matches!(
-                path.extension().and_then(|s| s.to_str()),
-                Some("js" | "jsx" | "mjs")
+                (ts, path.extension().and_then(|ext| ext.to_str())),
+                (false, Some("js" | "jsx" | "mjs")) | (true, Some("ts" | "tsx" | "mts" | "cts"))
             ) {
                 paths.push(path);
             }
         }
     }
     let mut paths = Vec::new();
-    files(dir, &mut paths);
+    files(dir, &mut paths, ts);
     paths.sort();
     paths
 }

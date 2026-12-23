@@ -36,6 +36,7 @@ jobs:
       - run: cargo test --workspace --all-features
       - run: cargo run --locked -p frontend-poc --bin hir
       - run: cargo run --locked -p frontend-poc --bin codegen
+      - run: cargo run --locked -p frontend-poc --bin configured
       # Verify the full benchmark corpus without timing it.
       - run: cargo run --locked -p frontend-poc --bin bench_frontends -- 0
       - run: git diff --exit-code # Must commit everything

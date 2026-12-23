@@ -7,9 +7,12 @@ from collections import defaultdict
 from statistics import median
 
 
-def measure(binary, samples):
+def measure(binary, samples, infer):
     # The Rust driver balances order in cycles of four. Discard one warmup cycle.
-    result = subprocess.run([binary, str(samples + 4)], text=True, capture_output=True)
+    command = [binary, str(samples + 4)]
+    if infer:
+        command.append("--infer")
+    result = subprocess.run(command, text=True, capture_output=True)
     if result.returncode:
         raise RuntimeError(result.stderr)
     rows = defaultdict(list)
@@ -32,6 +35,7 @@ def main():
     parser.add_argument("binary", nargs="?", default="target/release/bench_frontends")
     parser.add_argument("--runs", type=int, default=4)
     parser.add_argument("--samples", type=int, default=16)
+    parser.add_argument("--infer", action="store_true", help="infer components and hooks in the compiler corpus")
     args = parser.parse_args()
     if args.runs < 1 or args.samples < 4 or args.samples % 4:
         parser.error("use at least one run and a positive multiple of four samples")
@@ -39,7 +43,7 @@ def main():
     metadata = None
     batches = defaultdict(list)
     for _ in range(args.runs):
-        current, rows = measure(args.binary, args.samples)
+        current, rows = measure(args.binary, args.samples, args.infer)
         if metadata is None:
             metadata = current
             print(metadata, flush=True)
