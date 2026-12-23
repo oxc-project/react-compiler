@@ -395,14 +395,39 @@ impl CompilerWorkspace {
         Self { scratch: Allocator::default(), env_buffers: EnvironmentBuffers::default() }
     }
 
+    /// Borrow the current thread's workspace for a file. A reentrant
+    /// invocation gets independent storage while its caller is still live.
     #[inline]
-    pub fn split_parts(&mut self) -> (&Allocator, &mut EnvironmentBuffers) {
-        (&self.scratch, &mut self.env_buffers)
+    pub fn with<R>(run: impl FnOnce(&mut Self) -> R) -> R {
+        thread_local! {
+            static WORKSPACE: std::cell::RefCell<CompilerWorkspace> =
+                std::cell::RefCell::new(CompilerWorkspace::new());
+        }
+        WORKSPACE.with(|cell| match cell.try_borrow_mut() {
+            Ok(mut workspace) => run(&mut workspace),
+            Err(_) => run(&mut Self::new()),
+        })
+    }
+
+    /// Limit scratch borrows to one function. Reset even on early exit or unwind.
+    #[inline]
+    pub fn with_scratch<R>(
+        &mut self,
+        run: impl FnOnce(&Allocator, &mut EnvironmentBuffers) -> R,
+    ) -> R {
+        struct Reset<'a>(&'a mut CompilerWorkspace);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.reset_scratch();
+            }
+        }
+        let guard = Reset(self);
+        run(&guard.0.scratch, &mut guard.0.env_buffers)
     }
 
     /// Reset the scratch arena after compiling a function, releasing it if an
     /// outlier function expanded it past the retention cap.
-    pub fn reset_scratch(&mut self) {
+    fn reset_scratch(&mut self) {
         if self.scratch.capacity() > SCRATCH_MAX_RETAINED_BYTES {
             self.scratch = Allocator::default();
         } else {
@@ -1158,6 +1183,7 @@ fn sanitize_uid_base(base: &str) -> Cow<'_, str> {
 
 /// Check if a name matches the React hook naming convention: `use[A-Z0-9]`.
 /// Ported from TS `isHookName` in Environment.ts.
+#[inline]
 pub fn is_hook_name(name: &str) -> bool {
     if name.len() < 4 {
         return false;

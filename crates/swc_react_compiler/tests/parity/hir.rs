@@ -59,7 +59,7 @@ fn native(source: &str, source_type: SourceType) -> Result<Vec<Snapshot>> {
     for (_, node) in roots {
         let mut ctx = Context::new(&allocator);
         let hir = oxc_react_compiler::lower_for_test(&result.semantic, node, &mut ctx.env);
-        dump.push(check(ctx.env, hir)?);
+        dump.push(check(&mut ctx.env, hir)?);
     }
     Ok(dump)
 }
@@ -71,7 +71,7 @@ fn from_swc(
 ) -> Result<Vec<Snapshot>> {
     let mut snapshots = Vec::new();
     crate::lower_program(program, base, source, |start, ctx, hir| {
-        snapshots.push((start, check(ctx.env, hir)));
+        snapshots.push((start, check(&mut ctx.env, hir)));
     })?;
     snapshots.sort_by_key(|(start, _)| *start);
     snapshots.into_iter().map(|(_, result)| Ok(result?)).collect()

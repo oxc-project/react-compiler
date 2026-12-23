@@ -21,7 +21,7 @@ pub struct Snapshot {
 
 /// Exercise the same HIR invariants and downstream passes on both frontends.
 pub fn check<'a>(
-    mut environment: Environment<'a>,
+    env: &mut Environment<'a>,
     lowered: LowerInnerResult<'a>,
 ) -> Result<Snapshot, OxcDiagnostic> {
     let mut hir = match lowered {
@@ -29,7 +29,7 @@ pub fn check<'a>(
         Err(error) => {
             return Ok(Snapshot {
                 hir: String::new(),
-                diagnostics: environment.errors,
+                diagnostics: std::mem::take(&mut env.errors),
                 stopped: Some(error),
             });
         }
@@ -38,7 +38,7 @@ pub fn check<'a>(
     // by first use across the whole root, retaining aliasing and shadowing.
     use react_compiler_core::{react_compiler_hir::InstructionValue, scope::SymbolId};
     let mut symbols = rustc_hash::FxHashMap::default();
-    for function in std::iter::once(&mut hir).chain(environment.functions.iter_mut()) {
+    for function in std::iter::once(&mut hir).chain(env.functions.iter_mut()) {
         for instruction in &mut function.instructions {
             if let InstructionValue::LoadGlobal { symbol: Some(id), .. }
             | InstructionValue::StoreGlobal { symbol: Some(id), .. } = &mut instruction.value
@@ -48,7 +48,6 @@ pub fn check<'a>(
             }
         }
     }
-    let env = &mut environment;
     for function in std::iter::once(&hir).chain(env.functions.iter()) {
         assert_consistent_identifiers(function, &env.identifiers)?;
         assert_terminal_successors_exist(function)?;
@@ -56,7 +55,11 @@ pub fn check<'a>(
     }
     let mut dump = snapshot(&hir, env);
     if let Err(error) = enter_ssa(&mut hir, env) {
-        return Ok(Snapshot { hir: dump, diagnostics: environment.errors, stopped: Some(error) });
+        return Ok(Snapshot {
+            hir: dump,
+            diagnostics: std::mem::take(&mut env.errors),
+            stopped: Some(error),
+        });
     }
     eliminate_redundant_phi(&mut hir, env);
     for function in std::iter::once(&hir).chain(env.functions.iter()) {
@@ -66,7 +69,7 @@ pub fn check<'a>(
     }
     infer_types(&mut hir, env)?;
     dump.push_str(&snapshot(&hir, env));
-    Ok(Snapshot { hir: dump, diagnostics: environment.errors, stopped: None })
+    Ok(Snapshot { hir: dump, diagnostics: std::mem::take(&mut env.errors), stopped: None })
 }
 fn snapshot(hir: &HirFunction<'_>, env: &Environment<'_>) -> String {
     use std::fmt::Write;

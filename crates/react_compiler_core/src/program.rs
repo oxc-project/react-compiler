@@ -26,6 +26,7 @@ impl From<CompilerOutputMode> for OutputMode {
     }
 }
 
+#[inline]
 pub fn is_component_name(name: &str) -> bool {
     name.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
 }

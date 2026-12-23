@@ -1409,6 +1409,18 @@ fn discover_candidate_scopes(
                     ),
                     _ => (OriginalFnKind::FunctionExpression, None),
                 };
+                // Top-level lowercase `FunctionDeclaration` without directives cannot
+                // be a component, hook, or `memo`/`forwardRef` callback in `Infer` mode;
+                // reject before touching `nodes.parent_id`.
+                if opts.compilation_mode == CompilationMode::Infer
+                    && original_kind == OriginalFnKind::FunctionDeclaration
+                    && block.directives.is_empty()
+                    && decl_name.is_none_or(|n| !is_component_name(n) && !is_hook_name(n))
+                    && scoping.scope_parent_id(scope_id) == Some(root_scope_id)
+                {
+                    continue;
+                }
+
                 (
                     &func.params,
                     FnBody::Block(block),
@@ -1450,18 +1462,6 @@ fn discover_candidate_scopes(
         }
 
         if is_directive_only_mode && body_directives.is_empty() {
-            continue;
-        }
-
-        // Top-level lowercase `FunctionDeclaration` without directives cannot
-        // be a component, hook, or `memo`/`forwardRef` callback in `Infer` mode;
-        // reject before touching `nodes.parent_id`.
-        if opts.compilation_mode == CompilationMode::Infer
-            && original_kind == OriginalFnKind::FunctionDeclaration
-            && body_directives.is_empty()
-            && decl_name.is_none_or(|n| !is_component_name(n) && !is_hook_name(n))
-            && scoping.scope_parent_id(scope_id) == Some(root_scope_id)
-        {
             continue;
         }
 
@@ -3434,21 +3434,10 @@ pub fn compile_program<'a, const EMIT: bool>(
         return CompileResult::Success { output: None, diagnostics: Diagnostics::new() };
     }
 
-    thread_local! {
-        static WORKSPACE: std::cell::RefCell<CompilerWorkspace> =
-            std::cell::RefCell::new(CompilerWorkspace::new());
-    }
-    WORKSPACE.with(|cell| {
-        if let Ok(mut ws) = cell.try_borrow_mut() {
-            compile_program_with_queue::<EMIT>(
-                allocator, semantic, program, options, queue, &mut ws, outcomes,
-            )
-        } else {
-            let mut ws = CompilerWorkspace::new();
-            compile_program_with_queue::<EMIT>(
-                allocator, semantic, program, options, queue, &mut ws, outcomes,
-            )
-        }
+    CompilerWorkspace::with(|workspace| {
+        compile_program_with_queue::<EMIT>(
+            allocator, semantic, program, options, queue, workspace, outcomes,
+        )
     })
 }
 

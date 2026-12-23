@@ -4,7 +4,7 @@ use super::control_flow::Statement;
 use super::patterns::{Assignment, Name, Target};
 use super::*;
 use crate::EnvironmentConfig;
-use crate::react_compiler_hir::environment::CompiledEnvironmentTemplate;
+use crate::react_compiler_hir::environment::{CompiledEnvironmentTemplate, EnvironmentBuffers};
 use crate::react_compiler_lowering::identifier_loc_index::IdentifierLocIndex;
 
 use rustc_hash::FxHashSet;
@@ -55,7 +55,15 @@ impl<'a> Context<'a> {
         allocator: &'a Allocator,
         template: &CompiledEnvironmentTemplate<'a>,
     ) -> Self {
-        let mut env = Environment::from_template(allocator, template);
+        Self::from_template_and_buffers(allocator, template, &mut EnvironmentBuffers::default())
+    }
+
+    pub fn from_template_and_buffers(
+        allocator: &'a Allocator,
+        template: &CompiledEnvironmentTemplate<'a>,
+        buffers: &mut EnvironmentBuffers,
+    ) -> Self {
+        let mut env = Environment::from_template_and_buffers(allocator, template, buffers);
         env.fn_type = ReactFunctionType::Component;
         env.allow_outer_lexical_outlining = true;
         Self {

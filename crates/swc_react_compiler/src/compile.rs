@@ -17,7 +17,9 @@ use react_compiler_core::{
     options::{CompilerOutputMode, PluginOptions, find_directive_disabling_memoization},
     pipeline::{self, FunctionResult, PipelineContext},
     program::{Compiled, FunctionPolicy},
-    react_compiler_hir::environment::{CompiledEnvironmentTemplate, OutputMode, UidTable},
+    react_compiler_hir::environment::{
+        CompiledEnvironmentTemplate, CompilerWorkspace, OutputMode, UidTable,
+    },
     scope::SymbolNames,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -348,7 +350,7 @@ fn compile_selected(
         source,
         settings,
         |offset| select.as_mut().is_none_or(|s| s(offset)),
-        |_, root, scopes, mut ctx, result| {
+        |_, root, scopes, ctx, result| {
             use super::functions::Root;
             if context.report.fatal {
                 return;
@@ -381,7 +383,7 @@ fn compile_selected(
                 if explicit && opted_out {
                     return Ok(FunctionResult::Skipped("opt-out directive"));
                 }
-                scopes.index_type_queries(&ctx);
+                scopes.index_type_queries(ctx);
                 file.run(
                     hir,
                     &mut ctx.env,
@@ -621,13 +623,15 @@ impl File<'_> {
         let mut children = FxHashMap::default();
         let roots = 0..helpers.len();
         let mut cache = false;
+        // The parent root still holds the file workspace during this queue.
+        let mut workspace = CompilerWorkspace::new();
         while let Some((index, kind)) = queue.pop_front() {
             let helper = &mut helpers[index];
-            let result = {
-                let allocator = oxc_allocator::Allocator::default();
-                let mut ctx = react_compiler_core::frontend::Context::from_template(
-                    &allocator,
+            let result = workspace.with_scratch(|arena, buffers| {
+                let mut ctx = react_compiler_core::frontend::Context::from_template_and_buffers(
+                    arena,
                     self.template,
+                    buffers,
                 );
                 ctx.env.fn_type = kind;
                 ctx.env.output_mode = self.output_mode;
@@ -660,8 +664,9 @@ impl File<'_> {
                     self.run(hir, &mut ctx.env, &mut local, names, context, target)
                 })();
                 scopes.external = local.external;
+                ctx.env.recycle_buffers(buffers);
                 result
-            };
+            });
             match result {
                 Ok(FunctionResult::Compiled(Emission { output, outlined, components })) => {
                     cache |= output.slots != 0;

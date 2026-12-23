@@ -25,13 +25,14 @@ mod parity;
 use react_compiler_core::diagnostics::frontend_invariant;
 use react_compiler_core::react_compiler_hir::{
     ReactFunctionType,
-    environment::{CompiledEnvironmentTemplate, OutputMode},
+    environment::{CompiledEnvironmentTemplate, CompilerWorkspace, OutputMode},
 };
 pub use react_compiler_core::{
     diagnostics::{ErrorCategory, LintDiagnostic, LintResult},
     pipeline::{FunctionCompilationOutcome, FunctionCompilationOutcomeKind},
 };
 
+#[cfg(test)]
 use oxc_allocator::Allocator;
 use oxc_diagnostics::OxcDiagnostic;
 use react_compiler_core::frontend::LowerInnerResult;
@@ -397,13 +398,13 @@ fn is_required(program: &swc::Program, base: u32, options: &PluginOptions) -> bo
 /// Supply the original source and its `SourceFile::start_pos`. The callback
 /// receives the file-relative start offset, lowering environment and HIR
 /// (or a per-function bailout). Nested functions live in the same environment.
-/// The arena is released after each callback. A file can have zero roots.
+/// The arena is reset after each callback. A file can have zero roots.
 #[cfg(test)]
 fn lower_program(
     program: &swc::Program,
     base: swc_common::BytePos,
     source: &str,
-    mut visit: impl for<'a> FnMut(u32, Context<'a>, LowerInnerResult<'a>),
+    mut visit: impl for<'a> FnMut(u32, &mut Context<'a>, LowerInnerResult<'a>),
 ) -> Result<(), OxcDiagnostic> {
     let allocator = Allocator::default();
     lower_selected(
@@ -427,7 +428,13 @@ fn lower_selected(
     source: &str,
     settings: Settings<'_>,
     select: impl FnMut(u32) -> bool,
-    mut visit: impl for<'a> FnMut(u32, Root<'_>, &mut SwcScopes<'_>, Context<'a>, LowerInnerResult<'a>),
+    mut visit: impl for<'a> FnMut(
+        u32,
+        Root<'_>,
+        &mut SwcScopes<'_>,
+        &mut Context<'a>,
+        LowerInnerResult<'a>,
+    ),
 ) -> Result<(), OxcDiagnostic> {
     use swc::{ModuleDecl as M, ModuleItem};
     let mut scopes = SwcScopes::new(source);
@@ -451,39 +458,44 @@ fn lower_selected(
     }
 
     let base = base.0;
-    program.visit_with(&mut ModuleRoots {
-        base,
-        mode: settings.mode,
-        dynamic: settings.dynamic.as_ref(),
-        done: false,
-        select,
-        visit: |root: Root<'_>, event| {
-            let scopes = &mut scopes;
-            let RootEvent::Selected(offset, kind) = event else {
-                OuterBindings { scopes, region: Region::Function, error: None }.enclosing(root);
-                return ControlFlow::Continue(());
-            };
-            let allocator = Allocator::default();
-            let mut ctx = Context::from_template(&allocator, settings.template);
-            ctx.env.fn_type = kind;
-            ctx.env.output_mode = settings.output;
-            let hir = (|| {
-                scopes.index_captures(root, base, &mut ctx).map_err(frontend_invariant)?;
-                match root {
-                    Root::Arrow(a) => ctx.lower(scopes, functions::arrow(scopes, a, base)),
-                    Root::Declaration(f, id) => {
-                        ctx.lower(scopes, functions::regular(scopes, f, id, base)?)
-                    }
-                    Root::Expression(f) => ctx.lower(
-                        scopes,
-                        functions::regular(scopes, &f.function, f.ident.as_ref(), base)?,
-                    ),
-                }
-            })();
-            visit(offset, root, scopes, ctx, hir);
-            scopes.clear_function();
-            ControlFlow::Continue(())
-        },
+    CompilerWorkspace::with(|workspace| {
+        program.visit_with(&mut ModuleRoots {
+            base,
+            mode: settings.mode,
+            dynamic: settings.dynamic.as_ref(),
+            done: false,
+            select,
+            visit: |root: Root<'_>, event| {
+                let scopes = &mut scopes;
+                let RootEvent::Selected(offset, kind) = event else {
+                    OuterBindings { scopes, region: Region::Function, error: None }.enclosing(root);
+                    return ControlFlow::Continue(());
+                };
+                workspace.with_scratch(|arena, buffers| {
+                    let mut ctx =
+                        Context::from_template_and_buffers(arena, settings.template, buffers);
+                    ctx.env.fn_type = kind;
+                    ctx.env.output_mode = settings.output;
+                    let hir = (|| {
+                        scopes.index_captures(root, base, &mut ctx).map_err(frontend_invariant)?;
+                        match root {
+                            Root::Arrow(a) => ctx.lower(scopes, functions::arrow(scopes, a, base)),
+                            Root::Declaration(f, id) => {
+                                ctx.lower(scopes, functions::regular(scopes, f, id, base)?)
+                            }
+                            Root::Expression(f) => ctx.lower(
+                                scopes,
+                                functions::regular(scopes, &f.function, f.ident.as_ref(), base)?,
+                            ),
+                        }
+                    })();
+                    visit(offset, root, scopes, &mut ctx, hir);
+                    ctx.env.recycle_buffers(buffers);
+                });
+                scopes.clear_function();
+                ControlFlow::Continue(())
+            },
+        })
     });
     Ok(())
 }

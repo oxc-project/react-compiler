@@ -33,14 +33,6 @@ impl PipelineContext for ProgramContext<'_> {
     }
 }
 
-struct ScratchResetGuard<'w>(&'w mut CompilerWorkspace);
-
-impl Drop for ScratchResetGuard<'_> {
-    fn drop(&mut self) {
-        self.0.reset_scratch();
-    }
-}
-
 /// Run the compilation pipeline on a single function.
 ///
 /// Ephemeral HIR and `ReactiveFunction` allocations live in `workspace`'s
@@ -59,19 +51,19 @@ pub fn compile_fn<'a, const EMIT: bool>(
     context: &mut ProgramContext<'a>,
     workspace: &mut CompilerWorkspace,
 ) -> Result<FunctionCompile<'a>, Diagnostics> {
-    let guard = ScratchResetGuard(workspace);
-    let (scratch, env_buffers) = guard.0.split_parts();
-    compile_fn_in_scratch::<EMIT>(
-        ast,
-        func,
-        scope,
-        fn_type,
-        mode,
-        template,
-        context,
-        scratch,
-        env_buffers,
-    )
+    workspace.with_scratch(|scratch, env_buffers| {
+        compile_fn_in_scratch::<EMIT>(
+            ast,
+            func,
+            scope,
+            fn_type,
+            mode,
+            template,
+            context,
+            scratch,
+            env_buffers,
+        )
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
