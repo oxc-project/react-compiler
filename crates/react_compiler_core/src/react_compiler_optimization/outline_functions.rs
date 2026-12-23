@@ -122,6 +122,7 @@ pub fn outline_functions<'a>(
                 // Replace the instruction value with LoadGlobal
                 let span = func.instructions[instr_idx].value.span().cloned();
                 func.instructions[instr_idx].value = InstructionValue::LoadGlobal {
+                    symbol: None,
                     binding: NonLocalBinding::Global { name: generated_name },
                     span,
                 };

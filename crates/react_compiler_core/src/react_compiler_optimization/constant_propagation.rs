@@ -61,16 +61,23 @@ use crate::{
 
 #[derive(Debug, Clone)]
 enum Constant<'a> {
-    Primitive { value: PrimitiveValue<'a>, span: Option<Span> },
-    LoadGlobal { binding: NonLocalBinding<'a>, span: Option<Span> },
+    Primitive {
+        value: PrimitiveValue<'a>,
+        span: Option<Span>,
+    },
+    LoadGlobal {
+        symbol: Option<crate::scope::SymbolId>,
+        binding: NonLocalBinding<'a>,
+        span: Option<Span>,
+    },
 }
 
 impl<'a> Constant<'a> {
     fn into_instruction_value(self) -> InstructionValue<'a> {
         match self {
             Constant::Primitive { value, span } => InstructionValue::Primitive { value, span },
-            Constant::LoadGlobal { binding, span } => {
-                InstructionValue::LoadGlobal { binding, span }
+            Constant::LoadGlobal { binding, symbol, span } => {
+                InstructionValue::LoadGlobal { binding, symbol, span }
             }
         }
     }
@@ -259,11 +266,11 @@ fn evaluate_phi<'a>(phi: &Phi, constants: &Constants<'a>) -> Option<Constant<'a>
                     }
                 }
                 (
-                    Constant::LoadGlobal { binding: a, .. },
-                    Constant::LoadGlobal { binding: b, .. },
+                    Constant::LoadGlobal { binding: a, symbol: sa, .. },
+                    Constant::LoadGlobal { binding: b, symbol: sb, .. },
                 ) => {
                     // different global values, can't constant propagate
-                    if a.name() != b.name() {
+                    if sa != sb || a.name() != b.name() {
                         return None;
                     }
                 }
@@ -293,8 +300,8 @@ fn evaluate_instruction<'a>(
         InstructionValue::Primitive { value, span } => {
             Some(Constant::Primitive { value: *value, span: *span })
         }
-        InstructionValue::LoadGlobal { binding, span } => {
-            Some(Constant::LoadGlobal { binding: *binding, span: *span })
+        InstructionValue::LoadGlobal { binding, symbol, span } => {
+            Some(Constant::LoadGlobal { symbol: *symbol, binding: *binding, span: *span })
         }
         InstructionValue::ComputedLoad { object, property, span } => {
             let prop_value = read(constants, property);

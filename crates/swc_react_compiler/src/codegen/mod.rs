@@ -13,7 +13,6 @@ use oxc_span::Span;
 use oxc_str::{Ident, IdentHashSet};
 use react_compiler_core::codegen::{self, Emitter, LvalueRef, State, codegen_label, emit_value};
 use react_compiler_core::react_compiler_hir::{environment::Environment, *};
-use rustc_hash::FxHashMap;
 use std::{cell::Cell, rc::Rc};
 use swc_common::DUMMY_SP as SP;
 use swc_common::{Mark, SyntaxContext};
@@ -37,7 +36,14 @@ pub(super) fn string(value: &str) -> Box<Expr> {
 }
 
 fn number(value: f64) -> Box<Expr> {
-    Box::new(Expr::Lit(js::Lit::Num(value.into())))
+    // SWC's fixer handles precedence for unary expressions. A signed numeric
+    // literal would print as -1?.foo() instead of (-1)?.foo(), for example.
+    let literal = Box::new(Expr::Lit(js::Lit::Num(value.abs().into())));
+    if value.is_sign_negative() {
+        Box::new(Expr::Unary(js::UnaryExpr { span: SP, op: js::UnaryOp::Minus, arg: literal }))
+    } else {
+        literal
+    }
 }
 
 fn binary(left: Box<Expr>, op: BinaryOp, right: Box<Expr>) -> Box<Expr> {
@@ -94,12 +100,10 @@ fn declaration(kind: VarDeclKind, name: Pat, init: Option<Box<Expr>>) -> Box<js:
 pub(super) struct Bindings<'e> {
     pub(super) features: &'e super::imports::Runtime,
     pub(super) base: swc_common::BytePos,
-    pub(super) types: &'e std::cell::RefCell<super::typescript::Preserved>,
-    pub(super) source: &'e str,
     pub(super) top: SyntaxContext,
     pub(super) unresolved: SyntaxContext,
     pub(super) helper_scope: SyntaxContext,
-    pub(super) external: &'e FxHashMap<swc_atoms::Atom, SyntaxContext>,
+    pub(super) scopes: &'e super::scopes::SwcScopes<'e>,
     pub(super) names: &'e super::compile::Names,
     pub(super) options: &'e react_compiler_core::options::PluginOptions,
     pub(super) fbt: &'e rustc_hash::FxHashSet<IdentifierId>,
@@ -151,9 +155,16 @@ impl Bindings<'_> {
         Ok(())
     }
 
-    fn global(&self, name: &str) -> js::Ident {
+    fn global(
+        &self,
+        name: &str,
+        symbol: Option<react_compiler_core::scope::SymbolId>,
+    ) -> js::Ident {
         let sym = swc_atoms::Atom::from(name);
-        let ctxt = self.external.get(&sym).copied().unwrap_or(self.unresolved);
+        let ctxt = symbol
+            .map(|id| self.scopes.context(id))
+            .or_else(|| self.scopes.external.get(&sym).copied())
+            .unwrap_or(self.unresolved);
         js::Ident::new(sym, SP, ctxt)
     }
 }
@@ -421,7 +432,7 @@ impl<'a> Backend<'a, '_> {
             self.body_scope = self.scope;
         }
         self.hoist_functions(&func.body);
-        let has_enums = !self.bindings.types.borrow().enums.is_empty();
+        let has_enums = !self.bindings.scopes.types.borrow().enums.is_empty();
         let mut body = codegen::block(self, &func.body)?.0.stmts;
         if has_enums {
             super::typescript::rebind_enums(&mut body, self.body_scope);
@@ -482,7 +493,12 @@ impl<'a> Backend<'a, '_> {
                 codegen::GuardKind::PopHookGuard,
             )];
         }
-        body.splice(..0, prefix);
+        // Optimizing away a preceding statement can expose a string literal
+        // at the start of the body. Only the original directives belong in
+        // the prologue. Discard any newly exposed, side-effect-free strings.
+        let leading =
+            body.iter().take_while(|stmt| super::statements::directive(stmt).is_some()).count();
+        body.splice(..leading, prefix);
         Ok(Output {
             params,
             body: js::FunctionBody { span: SP, stmts: body },
@@ -700,6 +716,7 @@ impl<'a> Emitter<'a> for Backend<'a, '_> {
         {
             let decl = self
                 .bindings
+                .scopes
                 .types
                 .borrow_mut()
                 .enums

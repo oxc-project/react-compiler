@@ -70,20 +70,38 @@ impl<'a> Jsx<'a> for Node<'a> {
             Self::Element(e, b, src) => (e.opening.attrs.as_slice(), b, src),
             Self::Fragment(_, b, src) => (&[][..], b, src),
         };
-        attrs.iter().map(move |attr| {
+        attrs.iter().enumerate().map(move |(index, attr)| {
             let a = match attr {
                 Attr::JSXAttr(a) => a,
                 Attr::SpreadElement(s) => {
-                    // SWC omits the braces around JSX spreads. Recover them
-                    // from the parsed file, including intervening whitespace.
+                    // SWC excludes the braces. Scan forward from the previous
+                    // token so braces in line and block comments are ignored.
+                    use super::typescript::skip_trivia;
+                    let Self::Element(e, ..) = self else { unreachable!() };
                     let loc = span(s, b);
-                    let left = source[..loc.start as usize].trim_end();
-                    let right = source[loc.end as usize..].trim_start();
-                    if !left.ends_with('{') || !right.starts_with('}') {
-                        return Attribute::Invalid;
-                    }
-                    let full =
-                        Span::new((left.len() - 1) as u32, (source.len() - right.len() + 1) as u32);
+                    let previous = match attrs[..index].last() {
+                        Some(attr) => span(attr, b),
+                        None => e
+                            .opening
+                            .type_args
+                            .as_deref()
+                            .map_or_else(|| span(&e.opening.name, b), |args| span(args, b)),
+                    };
+                    let full = (|| {
+                        let mut left =
+                            skip_trivia(source.get(previous.end as usize..loc.start as usize)?);
+                        if let Some(rest) = left.strip_prefix('}') {
+                            left = skip_trivia(rest);
+                        }
+                        left.strip_prefix('{')?;
+                        let right = skip_trivia(source.get(loc.end as usize..)?);
+                        right.strip_prefix('}')?;
+                        Some(Span::new(
+                            loc.start - left.len() as u32,
+                            (source.len() - right.len() + 1) as u32,
+                        ))
+                    })()
+                    .unwrap_or(loc);
                     return Attribute::Spread(Expression::Node(&s.expr, b), full);
                 }
             };

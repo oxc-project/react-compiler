@@ -225,6 +225,7 @@ fn apply_early_return_to_scope<'a>(
                     span: None, // GeneratedSource
                 }),
                 value: ReactiveValue::Instruction(InstructionValue::LoadGlobal {
+                    symbol: None,
                     binding: NonLocalBinding::Global { name: Ident::from("Symbol") },
                     span: None,
                 }),

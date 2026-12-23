@@ -24,7 +24,11 @@ use super::scopes::SwcScopes;
 // zero-based byte offsets in this file, including for spread arguments.
 pub fn span(node: &impl Spanned, base: u32) -> Span {
     let s = node.span();
-    // Outlined components contain synthetic nodes without file positions.
+    // Host transforms and outlined components can both contain synthetic
+    // nodes, including SWC's reserved dummy byte positions.
+    if s.is_dummy() {
+        return Span::default();
+    }
     Span::new(s.lo.0.saturating_sub(base), s.hi.0.saturating_sub(base))
 }
 
@@ -87,8 +91,9 @@ impl<'a> Syntax<'a> for Expression<'a> {
 
     fn arguments((args, base): Self::Args) -> impl Iterator<Item = (Self, Option<Span>)> {
         args.iter().map(move |arg| {
-            let spread =
-                arg.spread.map(|dots| Span::new(dots.lo.0 - base, arg.expr.span().hi.0 - base));
+            let spread = arg
+                .spread
+                .map(|dots| Span::new(span(&dots, base).start, span(&*arg.expr, base).end));
             (Self::Node(&arg.expr, base), spread)
         })
     }

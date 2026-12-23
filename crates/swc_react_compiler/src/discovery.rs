@@ -12,11 +12,12 @@ fn valid_params<'a>(mut params: impl ExactSizeIterator<Item = &'a js::Pat>) -> b
     if params.len() > 2 || params.next().is_some_and(|p| !valid_props(p)) {
         return false;
     }
-    match params.next() {
-        None => true,
-        Some(js::Pat::Ident(id)) => id.sym.contains("ref") || id.sym.contains("Ref"),
-        _ => false,
-    }
+    let Some(second) = params.next() else { return true };
+    let pat = match second {
+        js::Pat::Assign(a) => &*a.left,
+        pat => pat,
+    };
+    matches!(pat, js::Pat::Ident(id) if id.sym.contains("ref") || id.sym.contains("Ref"))
 }
 
 fn valid_props(pat: &js::Pat) -> bool {
@@ -84,7 +85,35 @@ struct Body {
     non_node: bool,
 }
 
+impl Body {
+    // Object methods contribute JSX and hook calls to the containing
+    // function, but their returns do not determine the outer return type.
+    fn method(&mut self, f: &js::Function) {
+        let mut inner = Self::default();
+        f.body.visit_with(&mut inner);
+        self.react |= inner.react;
+    }
+}
+
 impl Visit for Body {
+    fn visit_method_prop(&mut self, p: &js::MethodProp) {
+        self.method(&p.function);
+    }
+    fn visit_getter_prop(&mut self, p: &js::GetterProp) {
+        self.method(&p.function);
+    }
+    fn visit_setter_prop(&mut self, p: &js::SetterProp) {
+        self.method(&p.function);
+    }
+    // Match OXC's inference scan. Parameter defaults are examined, but
+    // variable binding patterns, property keys and assignment targets aren't.
+    fn visit_var_declarator(&mut self, decl: &js::VarDeclarator) {
+        decl.init.visit_with(self);
+    }
+    fn visit_prop_name(&mut self, _: &js::PropName) {}
+    fn visit_assign_expr(&mut self, expr: &js::AssignExpr) {
+        expr.right.visit_with(self);
+    }
     fn visit_function(&mut self, _: &js::Function) {}
     fn visit_arrow_expr(&mut self, _: &js::ArrowExpr) {}
     fn visit_class(&mut self, _: &js::Class) {}

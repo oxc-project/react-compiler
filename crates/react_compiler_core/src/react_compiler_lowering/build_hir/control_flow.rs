@@ -754,7 +754,7 @@ pub fn compound<'a, 's, E: Syntax<'a>>(
         _ => {
             let temp = lower_value_to_temporary(
                 builder,
-                InstructionValue::StoreGlobal { name, value: binary_place, span },
+                InstructionValue::StoreGlobal { symbol, name, value: binary_place, span },
             )?;
             Ok(InstructionValue::LoadLocal { place: temp, span: temp.span })
         }

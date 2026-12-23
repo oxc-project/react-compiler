@@ -53,7 +53,7 @@ impl Assignment {
         let store = match target {
             None => return Ok(None),
             Some(IdentifierForAssignment::Global { name }) => {
-                InstructionValue::StoreGlobal { name, value, span: Some(span) }
+                InstructionValue::StoreGlobal { symbol: id.symbol, name, value, span: Some(span) }
             }
             Some(IdentifierForAssignment::Place(place)) => {
                 let lvalue = LValue { place, kind };

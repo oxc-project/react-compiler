@@ -52,6 +52,11 @@ impl<'a> Pattern<'a> {
             swc::Pat::Array(a) => Self(Node::Array(a), base),
             swc::Pat::Object(o) => Self(Node::Object(o), base),
             swc::Pat::Ident(id) => Self(Node::Ident(&id.id), base),
+            swc::Pat::Expr(e)
+                if let swc::Expr::Ident(id) = super::typescript::unwrap_expression(e) =>
+            {
+                Self(Node::Ident(id), base)
+            }
             _ => Self(Node::Pattern(p), base),
         }
     }
@@ -95,8 +100,9 @@ impl<'a> Pattern<'a> {
                     return Ok(true);
                 }
                 for element in &a.elems {
-                    let Some(Pat::Ident(id)) = element else { return Ok(true) };
-                    if !direct(&id.id, false)? {
+                    let Some(pat) = element else { return Ok(true) };
+                    let Node::Ident(id) = Self::new(pat, self.1).0 else { return Ok(true) };
+                    if !direct(id, false)? {
                         return Ok(true);
                     }
                 }
@@ -108,8 +114,10 @@ impl<'a> Pattern<'a> {
                 for prop in &o.props {
                     let local = match prop {
                         Prop::Assign(p) if p.value.is_none() => direct(&p.key.id, true)?,
-                        Prop::KeyValue(p) if let Pat::Ident(id) = &*p.value => {
-                            direct(&id.id, false)?
+                        Prop::KeyValue(p)
+                            if let Node::Ident(id) = Self::new(&p.value, self.1).0 =>
+                        {
+                            direct(id, false)?
                         }
                         _ => false,
                     };
@@ -348,7 +356,7 @@ impl<'a> Target<'a> for Pattern<'a> {
                     Ok(Some(match prop {
                         Prop::Rest(r) => {
                             let loc = rest_span(r, base);
-                            if !matches!(&*r.arg, Pat::Ident(_)) {
+                            if !matches!(Self::new(&r.arg, base).0, Node::Ident(_)) {
                                 let kind = match &*r.arg {
                                     Pat::Array(_) => "ArrayPattern",
                                     Pat::Object(_) => "ObjectPattern",

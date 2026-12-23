@@ -265,8 +265,17 @@ pub fn lower_identifier<'a>(
                 VariableBinding::ModuleLocal { name } => NonLocalBinding::ModuleLocal { name },
                 VariableBinding::Identifier { .. } => unreachable!(),
             };
-            let instr_value =
-                InstructionValue::LoadGlobal { binding: non_local_binding, span: Some(span) };
+            // Ambient declarations can have a resolver symbol but do not
+            // introduce a runtime binding.
+            let instr_value = InstructionValue::LoadGlobal {
+                symbol: if matches!(non_local_binding, NonLocalBinding::Global { .. }) {
+                    None
+                } else {
+                    symbol
+                },
+                binding: non_local_binding,
+                span: Some(span),
+            };
             lower_value_to_temporary(builder, instr_value)
         }
     }
@@ -1144,7 +1153,7 @@ pub fn lower_name_assignment<'a, 's, E: Syntax<'a>>(
                 InstructionValue::StoreLocal { lvalue, value, span }
             }
         }
-        _ => InstructionValue::StoreGlobal { name, value, span },
+        _ => InstructionValue::StoreGlobal { symbol, name, value, span },
     };
     let place = lower_value_to_temporary(builder, store)?;
     Ok(InstructionValue::LoadLocal { place, span: place.span })

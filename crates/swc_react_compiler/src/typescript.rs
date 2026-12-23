@@ -84,7 +84,7 @@ pub fn identifier_span(loc: Span, source: &str) -> Span {
 
 // Search only between known tokens. A delimiter or "const" inside a
 // comment must not affect a binding or assertion's byte range.
-fn skip_trivia(mut text: &str) -> &str {
+pub(super) fn skip_trivia(mut text: &str) -> &str {
     loop {
         text = text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
         if let Some(rest) = text.strip_prefix("/*") {

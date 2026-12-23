@@ -34,6 +34,20 @@ pub fn check<'a>(
             });
         }
     };
+    // Each resolver numbers symbols in its own declaration order. Canonicalize
+    // by first use across the whole root, retaining aliasing and shadowing.
+    use react_compiler_core::{react_compiler_hir::InstructionValue, scope::SymbolId};
+    let mut symbols = rustc_hash::FxHashMap::default();
+    for function in std::iter::once(&mut hir).chain(environment.functions.iter_mut()) {
+        for instruction in &mut function.instructions {
+            if let InstructionValue::LoadGlobal { symbol: Some(id), .. }
+            | InstructionValue::StoreGlobal { symbol: Some(id), .. } = &mut instruction.value
+            {
+                let next = SymbolId::new(symbols.len());
+                *id = *symbols.entry(*id).or_insert(next);
+            }
+        }
+    }
     let env = &mut environment;
     for function in std::iter::once(&hir).chain(env.functions.iter()) {
         assert_consistent_identifiers(function, &env.identifiers)?;

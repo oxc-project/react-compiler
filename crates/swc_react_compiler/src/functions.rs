@@ -20,7 +20,32 @@ pub enum Root<'a> {
     Arrow(&'a swc::ArrowExpr),
 }
 
+// SWC transforms can synthesize nodes or reuse their spans. The boxed
+// function and arrow body stay in place until their edits are applied,
+// even when the surrounding statement list is rebuilt. Never dereference
+// an address or retain it beyond the current traversal and edit batch.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct FunctionKey(usize);
+
+impl FunctionKey {
+    pub fn function(f: &swc::Function) -> Self {
+        Self(std::ptr::from_ref(f).addr())
+    }
+
+    pub fn arrow(a: &swc::ArrowExpr) -> Self {
+        Self(std::ptr::from_ref(&*a.body).addr())
+    }
+}
+
 impl Root<'_> {
+    pub fn key(self) -> FunctionKey {
+        match self {
+            Self::Arrow(a) => FunctionKey::arrow(a),
+            Self::Expression(f) => FunctionKey::function(&f.function),
+            Self::Declaration(f, _) => FunctionKey::function(f),
+        }
+    }
+
     pub fn span(self) -> swc_common::Span {
         match self {
             Self::Arrow(a) => a.span,
@@ -56,15 +81,7 @@ impl Root<'_> {
         };
         body.into_iter()
             .flat_map(|b| &b.stmts)
-            .map_while(|stmt| {
-                if let swc::Stmt::Expr(e) = stmt
-                    && let swc::Expr::Lit(swc::Lit::Str(s)) = &*e.expr
-                {
-                    Some(s)
-                } else {
-                    None
-                }
-            })
+            .map_while(super::statements::directive)
             .filter_map(move |s| Some((s.value.as_str()?, span(s, base))))
     }
 }
@@ -91,7 +108,7 @@ pub fn arrow<'a>(
         is_async: arrow.is_async,
         generator: false,
         span: span(arrow, base),
-        scope: scopes.function_scope(arrow.span.lo.0),
+        scope: scopes.function_scope(FunctionKey::arrow(arrow)),
         params: arrow.params.iter().map(move |p| parameter(p, base)),
         body,
     }
@@ -112,7 +129,7 @@ pub fn regular<'a>(
     OxcDiagnostic,
 > {
     let b = f.body.as_ref().ok_or_else(|| frontend_invariant("Missing function body"))?;
-    let scope = scopes.function_scope(f.span.lo.0);
+    let scope = scopes.function_scope(FunctionKey::function(f));
     Ok(Function {
         name: id.map(|id| (id.sym.as_ref().into(), span(id, base))),
         self_symbol: id.and_then(|id| scopes.self_binding(id, scope)),
@@ -167,7 +184,7 @@ pub fn declaration<'a>(
     };
     function_declaration(
         builder,
-        builder.scope().function_scope(decl.function.span.lo.0),
+        builder.scope().function_scope(FunctionKey::function(&decl.function)),
         name,
         span(decl, base),
         result,

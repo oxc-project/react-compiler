@@ -1,5 +1,7 @@
 //! Apply native output only after a root and all its outlined functions succeed.
+use super::functions::FunctionKey;
 use super::scopes::SwcScopes;
+use super::statements::directive;
 use super::{FunctionCompilationOutcome, LintResult};
 use react_compiler_core::diagnostics::frontend_invariant;
 use react_compiler_core::react_compiler_hir::{
@@ -75,15 +77,6 @@ impl PipelineContext for Context {
     // Generated local names are confined to this root. Only outlined helpers
     // need to be reserved in subsequent roots.
     fn add_new_reference(&mut self, _: &str) {}
-}
-
-fn directive(stmt: &js::Stmt) -> Option<&js::Str> {
-    if let js::Stmt::Expr(e) = stmt
-        && let js::Expr::Lit(js::Lit::Str(s)) = &*e.expr
-    {
-        return Some(s);
-    }
-    None
 }
 
 fn directives<'a>(
@@ -351,7 +344,7 @@ fn compile_selected(
         source,
         settings,
         |offset| select.as_mut().is_none_or(|s| s(offset)),
-        |offset, root, scopes, mut ctx, result| {
+        |_, root, scopes, mut ctx, result| {
             use super::functions::Root;
             if context.report.fatal {
                 return;
@@ -434,7 +427,7 @@ fn compile_selected(
                         let stmts = outlined.into_iter().map(|f| js::Stmt::Decl(js::Decl::Fn(f)));
                         if sibling {
                             // Repeated insertAfter calls anchor to the same declaration.
-                            edits.siblings.insert(base.0 + offset, stmts.rev().collect());
+                            edits.siblings.insert(root.key(), stmts.rev().collect());
                         } else {
                             helpers.extend(stmts);
                         }
@@ -461,10 +454,10 @@ fn compile_selected(
                             &references,
                         );
                     } else {
-                        if comments.is_some() {
-                            rewritten.push(root.span());
+                        if comments.is_some() && !root.span().is_dummy() {
+                            rewritten.push((root.span(), root.key()));
                         }
-                        edits.functions.insert(base.0 + offset, output);
+                        edits.functions.insert(root.key(), output);
                     }
                 }
                 Ok(None) => context.report.skipped += 1,
@@ -482,7 +475,7 @@ fn compile_selected(
     } else if context.report.compiled != 0 {
         let Input::Transform(program) = input else { unreachable!("lint cannot produce edits") };
         if let Some(comments) = comments {
-            rewritten.sort_unstable_by_key(|s| s.lo);
+            rewritten.sort_unstable_by_key(|(s, _)| s.lo);
             super::comments::reattach(comments, &rewritten, &edits.functions);
         }
         if !edits.functions.is_empty() || !edits.siblings.is_empty() {
@@ -540,7 +533,7 @@ impl File<'_> {
         context: &mut Context,
         target: Target,
     ) -> Result<FunctionResult<Emission>, Diagnostics> {
-        let File { base, source, top, unresolved, features, runtime, .. } = *self;
+        let File { base, top, unresolved, features, runtime, .. } = *self;
         let Target { function, private, helper_scope } = target;
         env.memo_cache_name = Some(Ident::from_str_in(runtime, &env.allocator));
         if !self.emit || env.output_mode == OutputMode::Lint {
@@ -571,12 +564,10 @@ impl File<'_> {
                 let bindings = codegen::Bindings {
                     base,
                     features,
-                    types: &scopes.types,
-                    source,
                     top,
                     unresolved,
                     helper_scope,
-                    external: &scopes.external,
+                    scopes,
                     names,
                     fbt: &fbt,
                     options: opts,
@@ -637,6 +628,9 @@ impl File<'_> {
                 ctx.env.fn_type = kind;
                 ctx.env.output_mode = self.output_mode;
                 let mut local = SwcScopes::new(self.source);
+                // Outlined components are lowered again in a fresh symbol table.
+                // Their free references already carry the original resolver contexts.
+                local.outlined_unresolved = Some(self.unresolved);
                 local.external = std::mem::take(&mut scopes.external);
                 let target = Target {
                     function: helper.function.ctxt,
@@ -708,8 +702,8 @@ impl File<'_> {
 #[derive(Default)]
 struct Replacements {
     unresolved: SyntaxContext,
-    functions: FxHashMap<u32, Output>,
-    siblings: FxHashMap<u32, Vec<js::Stmt>>,
+    functions: FxHashMap<FunctionKey, Output>,
+    siblings: FxHashMap<FunctionKey, Vec<js::Stmt>>,
     pending: Vec<js::Stmt>,
 }
 
@@ -752,7 +746,7 @@ impl VisitMut for Replacements {
     fn visit_mut_ts_module_decl(&mut self, _: &mut js::TsModuleDecl) {}
 
     fn visit_mut_function(&mut self, f: &mut js::Function) {
-        if let Some(mut out) = self.functions.remove(&f.span.lo.0) {
+        if let Some(mut out) = self.functions.remove(&FunctionKey::function(f)) {
             if out.slots > 0
                 && let Some(types) = &f.type_params
             {
@@ -763,13 +757,13 @@ impl VisitMut for Replacements {
         } else {
             f.visit_mut_children_with(self);
         }
-        if let Some(helpers) = self.siblings.remove(&f.span.lo.0) {
+        if let Some(helpers) = self.siblings.remove(&FunctionKey::function(f)) {
             self.pending = helpers;
         }
     }
 
     fn visit_mut_arrow_expr(&mut self, f: &mut js::ArrowExpr) {
-        if let Some(mut out) = self.functions.remove(&f.span.lo.0) {
+        if let Some(mut out) = self.functions.remove(&FunctionKey::arrow(f)) {
             if out.slots > 0
                 && let Some(types) = &f.type_params
             {

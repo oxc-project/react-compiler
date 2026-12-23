@@ -2,7 +2,11 @@
 //! Gate only successful rewrites. The parsed function becomes the fallback,
 //! retaining its existing resolver contexts. The optimized branch owns new
 //! function and private-name contexts, even when the two branches print alike.
-use super::{codegen::Output, compile::Names, functions::Root};
+use super::{
+    codegen::Output,
+    compile::Names,
+    functions::{FunctionKey, Root},
+};
 use rustc_hash::FxHashMap;
 use swc_common::{DUMMY_SP as SP, Mark, SyntaxContext, util::take::Take};
 use swc_ecma_ast::*;
@@ -13,13 +17,10 @@ pub fn fresh(top: SyntaxContext) -> SyntaxContext {
 }
 
 #[derive(Default)]
-pub struct References(FxHashMap<Id, u32>);
+pub struct References(FxHashMap<Id, usize>);
 impl Visit for References {
     fn visit_ident(&mut self, i: &Ident) {
-        self.0
-            .entry(i.to_id())
-            .and_modify(|pos| *pos = (*pos).min(i.span.lo.0))
-            .or_insert(i.span.lo.0);
+        self.0.entry(i.to_id()).or_insert(std::ptr::from_ref(i).addr());
     }
     fn visit_ts_type(&mut self, _: &TsType) {}
 }
@@ -38,7 +39,7 @@ struct Gate {
 
 #[derive(Default)]
 pub struct Gates {
-    plans: FxHashMap<u32, Gate>,
+    plans: FxHashMap<FunctionKey, Gate>,
     before: Vec<Stmt>,
     default_export: Option<Ident>,
 }
@@ -60,9 +61,13 @@ impl Gates {
         names: &mut Names,
         references: &References,
     ) {
-        let start = root.span().lo.0;
+        // Compare the first occurrence in traversal order with the declaration.
+        // Earlier uses need the hoisted fallback even for generated spans.
         let hoisted = if let Root::Declaration(_, Some(id)) = root
-            && references.0.get(&id.to_id()).is_some_and(|&pos| pos < start)
+            && references
+                .0
+                .get(&id.to_id())
+                .is_some_and(|&first| first != std::ptr::from_ref(id).addr())
         {
             let mut local = |hint: String| Ident::new(names.unique(&hint).into(), SP, id.ctxt);
             Some(Hoisted {
@@ -72,7 +77,8 @@ impl Gates {
         } else {
             None
         };
-        self.plans.insert(start, Gate { callee, ctxt: scope.0, private: scope.1, hoisted, output });
+        self.plans
+            .insert(root.key(), Gate { callee, ctxt: scope.0, private: scope.1, hoisted, output });
     }
 
     fn declaration(&mut self, mut original: FnExpr, mut gate: Gate) -> Decl {
@@ -225,12 +231,12 @@ impl Hoisted {
 
 impl VisitMut for Gates {
     fn visit_mut_expr(&mut self, e: &mut Expr) {
-        let start = match e {
-            Expr::Fn(f) => Some(f.function.span.lo.0),
-            Expr::Arrow(a) => Some(a.span.lo.0),
+        let key = match e {
+            Expr::Fn(f) => Some(FunctionKey::function(&f.function)),
+            Expr::Arrow(a) => Some(FunctionKey::arrow(a)),
             _ => None,
         };
-        if let Some(gate) = start.and_then(|k| self.plans.remove(&k)) {
+        if let Some(gate) = key.and_then(|k| self.plans.remove(&k)) {
             *e = *gate.expression(e.take());
         } else {
             e.visit_mut_children_with(self);
@@ -238,7 +244,7 @@ impl VisitMut for Gates {
     }
     fn visit_mut_decl(&mut self, d: &mut Decl) {
         if let Decl::Fn(f) = d
-            && let Some(gate) = self.plans.remove(&f.function.span.lo.0)
+            && let Some(gate) = self.plans.remove(&FunctionKey::function(&f.function))
         {
             *d = self.declaration(
                 FnExpr { ident: Some(f.ident.take()), function: f.function.take() },
@@ -251,7 +257,7 @@ impl VisitMut for Gates {
     fn visit_mut_module_item(&mut self, item: &mut ModuleItem) {
         if let ModuleItem::ModuleDecl(ModuleDecl::ExportDefaultDecl(export)) = item
             && let DefaultDecl::Fn(f) = &mut export.decl
-            && let Some(gate) = self.plans.remove(&f.function.span.lo.0)
+            && let Some(gate) = self.plans.remove(&FunctionKey::function(&f.function))
         {
             if f.ident.is_none() {
                 *item = ModuleDecl::ExportDefaultExpr(ExportDefaultExpr {

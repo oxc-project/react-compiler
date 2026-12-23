@@ -386,6 +386,21 @@ fn options_cases(map: &SourceMap) {
         assert_eq!(stats.fatal, fatal);
     }
     let all = PluginOptions { compilation_mode: CompilationMode::All, ..Default::default() };
+    for (case, roots) in [("discovery.tsx", 5), ("lowering.jsx", 2)] {
+        let stats = compare(map, &dir.join(case), PluginOptions::default()).unwrap();
+        assert_eq!(stats.roots, roots, "{case}");
+    }
+    let script = dir.join("redeclaration.js");
+    let stats = compare_source(
+        map,
+        &script,
+        include_str!("../codegen/redeclaration.js"),
+        SourceType::script(),
+        PluginOptions::default(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(stats.roots, 1);
     let directives = compare(map, &dir.join("directives.js"), PluginOptions::default()).unwrap();
     assert_eq!(directives.roots, 1);
     let typed = compare(map, &dir.join("types.ts"), all).unwrap();

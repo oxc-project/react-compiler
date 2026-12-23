@@ -830,10 +830,14 @@ pub enum InstructionValue<'a> {
         span: Option<Span>,
     },
     LoadGlobal {
+        // File-local resolver identity. Distinct hygienic bindings can
+        // share a spelling even within a single function.
+        symbol: Option<crate::scope::SymbolId>,
         binding: NonLocalBinding<'a>,
         span: Option<Span>,
     },
     StoreGlobal {
+        symbol: Option<crate::scope::SymbolId>,
         name: Ident<'a>,
         value: Place,
         span: Option<Span>,
@@ -2064,11 +2068,16 @@ impl<'a> CloneIn<'a> for InstructionValue<'a> {
                     span: *span,
                 }
             }
-            InstructionValue::LoadGlobal { binding, span } => {
-                InstructionValue::LoadGlobal { binding: *binding, span: *span }
+            InstructionValue::LoadGlobal { binding, symbol, span } => {
+                InstructionValue::LoadGlobal { symbol: *symbol, binding: *binding, span: *span }
             }
-            InstructionValue::StoreGlobal { name, value, span } => {
-                InstructionValue::StoreGlobal { name: *name, value: *value, span: *span }
+            InstructionValue::StoreGlobal { name, symbol, value, span } => {
+                InstructionValue::StoreGlobal {
+                    symbol: *symbol,
+                    name: *name,
+                    value: *value,
+                    span: *span,
+                }
             }
             InstructionValue::FunctionExpression {
                 name,

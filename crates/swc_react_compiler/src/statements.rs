@@ -19,6 +19,15 @@ pub fn statements(list: &[swc::Stmt], base: u32) -> impl Iterator<Item = Stmt<'_
     list.iter().map(move |stmt| Stmt(stmt, base))
 }
 
+pub(super) fn directive(stmt: &swc::Stmt) -> Option<&swc::Str> {
+    if let swc::Stmt::Expr(e) = stmt
+        && let swc::Expr::Lit(swc::Lit::Str(s)) = &*e.expr
+    {
+        return Some(s);
+    }
+    None
+}
+
 fn declaration<'a>(
     builder: &mut ExprBuilder<'a, '_, Expression<'a>>,
     decl: &'a swc::VarDecl,
@@ -275,8 +284,7 @@ fn iteration<'a>(
 impl<'a> BodyStatement<'a> for Stmt<'a> {
     fn directive(self, allocator: &'a oxc_allocator::Allocator) -> Option<FunctionDirective<'a>> {
         let Self(stmt, base) = self;
-        let swc::Stmt::Expr(s) = stmt else { return None };
-        let swc::Expr::Lit(swc::Lit::Str(lit)) = &*s.expr else { return None };
+        let lit = directive(stmt)?;
         // SWC's cooked string can contain lone UTF-16 surrogates. Generated
         // literals may also omit the original token, including its quotes.
         let value = super::syntax::string(&lit.value, allocator);
@@ -289,7 +297,7 @@ impl<'a> BodyStatement<'a> for Stmt<'a> {
         Some(FunctionDirective {
             value,
             raw: raw.into(),
-            span: span(s, base),
+            span: span(stmt, base),
             expression_span: span(lit, base),
         })
     }

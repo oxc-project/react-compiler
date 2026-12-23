@@ -368,6 +368,7 @@ fn emit_outlined_jsx<'a>(
         id: EvaluationOrder::UNSET,
         lvalue: load_place,
         value: InstructionValue::LoadGlobal {
+            symbol: None,
             binding: NonLocalBinding::ModuleLocal { name: outlined_tag },
             span: None,
         },

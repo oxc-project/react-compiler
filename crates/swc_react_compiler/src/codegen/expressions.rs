@@ -333,8 +333,8 @@ impl<'a> Backend<'a, '_> {
             I::GetIterator { collection, .. } => self.place(collection)?,
             I::IteratorNext { iterator, .. } => self.place(iterator)?,
             I::NextPropertyOf { value, .. } => self.place(value)?,
-            I::LoadGlobal { binding, .. } => {
-                Box::new(Expr::Ident(self.bindings.global(&binding.name())))
+            I::LoadGlobal { binding, symbol, .. } => {
+                Box::new(Expr::Ident(self.bindings.global(&binding.name(), *symbol)))
             }
             I::Primitive { value, .. } => match value {
                 PrimitiveValue::Undefined => reference("undefined", self.bindings.unresolved),
@@ -576,9 +576,10 @@ impl<'a> Backend<'a, '_> {
             } => {
                 let expr = self.place(value)?;
                 let Some(mut type_ann) =
-                    self.bindings.types.borrow_mut().casts.remove(&annotation.start)
+                    self.bindings.scopes.types.borrow_mut().casts.remove(&annotation.start)
                 else {
-                    if !*satisfies && annotation.source_text(self.bindings.source) == "const" {
+                    if !*satisfies && annotation.source_text(self.bindings.scopes.source) == "const"
+                    {
                         return Ok(Box::new(Expr::TsConstAssertion(js::TsConstAssertion {
                             span: SP,
                             expr,
@@ -587,7 +588,7 @@ impl<'a> Backend<'a, '_> {
                     return Err(unsupported("missing TypeScript annotation"));
                 };
                 super::super::typescript::rebind_queries(&mut type_ann, |id| {
-                    let identifier = *self.bindings.types.borrow().bindings.get(id)?;
+                    let identifier = *self.bindings.scopes.types.borrow().bindings.get(id)?;
                     self.local(identifier).ok()
                 });
                 if *satisfies {
@@ -610,8 +611,8 @@ impl<'a> Backend<'a, '_> {
             I::StoreLocal { lvalue, value, .. } if lvalue.kind == InstructionKind::Reassign => {
                 assignment(self.local(lvalue.place.identifier)?.into(), self.place(value)?)
             }
-            I::StoreGlobal { name, value, .. } => {
-                assignment(self.bindings.global(name).into(), self.place(value)?)
+            I::StoreGlobal { name, value, symbol, .. } => {
+                assignment(self.bindings.global(name, *symbol).into(), self.place(value)?)
             }
             I::PropertyDelete { object, property: key, .. } => {
                 let expr = Expr::Member(member(self.place(object)?, property(*key, false)));

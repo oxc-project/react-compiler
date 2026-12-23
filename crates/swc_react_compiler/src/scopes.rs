@@ -9,7 +9,10 @@ use react_compiler_core::frontend::{
 use swc_ecma_ast as swc;
 use swc_ecma_visit::{Visit, VisitWith};
 
-use super::{functions::Root, syntax::span};
+use super::{
+    functions::{FunctionKey, Root},
+    syntax::span,
+};
 
 struct Symbol<'a> {
     scope: ScopeId,
@@ -26,14 +29,16 @@ pub struct SwcScopes<'a> {
     // Resolved declarations outside a root which are not visible at module
     // scope. The resolver gives distinct IDs to names in disjoint scopes.
     pub enclosing: rustc_hash::FxHashSet<swc::Id>,
-    // References to bindings outside this root, including enclosing blocks.
+    // Re-lowering an outlined component starts with an empty module scope.
+    pub outlined_unresolved: Option<swc_common::SyntaxContext>,
+    // Only synthetic helpers and opaque enum declarations lack HIR symbol IDs.
     pub external: rustc_hash::FxHashMap<swc_atoms::Atom, swc_common::SyntaxContext>,
     pub source: &'a str,
     // Id is an interned atom plus the resolver's syntax context.
     symbols: FxIndexMap<swc::Id, Symbol<'a>>,
     parents: Vec<ScopeId>,
     bindings: Vec<Vec<SymbolId>>,
-    functions: FxIndexMap<u32, ScopeId>,
+    functions: FxIndexMap<FunctionKey, ScopeId>,
     // SWC leaves lowercase JSX tag names unresolved. Remember only the
     // scopes needed for fbt/fbs validation, including forward declarations.
     pub fbt_scopes: FxIndexMap<u32, ScopeId>,
@@ -47,6 +52,9 @@ pub const ROOT: ScopeId = ScopeId::new(0);
 impl<'a> SwcScopes<'a> {
     pub fn new(source: &'a str) -> Self {
         Self { source, parents: vec![ROOT], bindings: vec![Vec::new()], ..Self::default() }
+    }
+    pub fn context(&self, symbol: SymbolId) -> swc_common::SyntaxContext {
+        self.symbols.get_index(symbol.index()).unwrap().0.1
     }
     pub fn has_binding(&self, id: &swc::Ident) -> bool {
         self.symbols.contains_key(&id.to_id())
@@ -71,7 +79,14 @@ impl<'a> SwcScopes<'a> {
         if let Some(index) = self.symbols.get_index_of(&id.to_id()) {
             // A repeated function declaration and a function-scoped var
             // redeclaration reuse the first symbol in the same scope.
-            let prior = &self.symbols[index];
+            let prior = &mut self.symbols[index];
+            if prior.scope == scope
+                && prior.kind == BindingKind::Var
+                && kind == BindingKind::Hoisted
+            {
+                prior.kind = BindingKind::Hoisted;
+                return Ok(SymbolId::new(index));
+            }
             if prior.scope == scope
                 && matches!(
                     (prior.kind, kind),
@@ -118,8 +133,8 @@ impl<'a> SwcScopes<'a> {
         result
     }
 
-    pub fn function_scope(&self, start: u32) -> ScopeId {
-        self.functions[&start]
+    pub fn function_scope(&self, key: FunctionKey) -> ScopeId {
+        self.functions[&key]
     }
 
     pub fn self_binding(&self, id: &swc::Ident, scope: ScopeId) -> Option<SymbolId> {
@@ -348,7 +363,7 @@ impl Captures<'_, '_> {
         {
             self.error = Some(e);
         }
-        self.scopes.functions.insert(f.span.lo.0, self.current);
+        self.scopes.functions.insert(FunctionKey::function(f), self.current);
         for param in &f.params {
             if let Err(e) =
                 self.scopes.bind_pattern(&param.pat, self.current, BindingKind::Param, None)
@@ -419,14 +434,18 @@ impl Captures<'_, '_> {
                 if let Err(err) = self.scopes.bind(id, outer, BindingKind::Local) {
                     self.error = Some(err);
                 }
-                self.scopes.external.insert(id.sym.clone(), id.ctxt);
+            } else if let Some(unresolved) = self.scopes.outlined_unresolved
+                && id.ctxt != unresolved
+                && id.ctxt != swc_common::SyntaxContext::empty()
+                && let Err(err) = self.scopes.bind(id, ROOT, BindingKind::Local)
+            {
+                self.error = Some(err);
             }
             return;
         };
         let symbol = SymbolId::new(index);
         let owner = self.scopes.symbol_scope(symbol);
         if owner == ROOT || self.outer == Some(owner) {
-            self.scopes.external.insert(id.sym.clone(), id.ctxt);
             return;
         }
         let nested =
@@ -487,7 +506,7 @@ impl Visit for Captures<'_, '_> {
 
     fn visit_arrow_expr(&mut self, arrow: &swc::ArrowExpr) {
         let parent = self.enter(true);
-        self.scopes.functions.insert(arrow.span.lo.0, self.current);
+        self.scopes.functions.insert(FunctionKey::arrow(arrow), self.current);
         for param in &arrow.params {
             if let Err(e) = self.scopes.bind_pattern(param, self.current, BindingKind::Param, None)
             {

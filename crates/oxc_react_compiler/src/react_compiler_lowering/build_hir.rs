@@ -817,20 +817,14 @@ fn lower_identifier_assignment_target<'a>(
     id: &oxc::IdentifierReference<'a>,
     value: Place,
 ) -> Result<Option<Place>, OxcDiagnostic> {
-    let result = lower_identifier_for_assignment(
-        builder,
-        span,
-        id.span,
-        kind,
-        id.name,
-        builder.scope().resolve_reference(id),
-    )?;
+    let symbol = builder.scope().resolve_reference(id);
+    let result = lower_identifier_for_assignment(builder, span, id.span, kind, id.name, symbol)?;
     match result {
         None => Ok(None),
         Some(IdentifierForAssignment::Global { name }) => {
             let temp = lower_value_to_temporary(
                 builder,
-                InstructionValue::StoreGlobal { name, value, span: Some(span) },
+                InstructionValue::StoreGlobal { symbol, name, value, span: Some(span) },
             )?;
             Ok(Some(temp))
         }
@@ -1454,20 +1448,14 @@ fn lower_identifier_followup_store<'a>(
     id: &oxc::IdentifierReference<'a>,
     value: Place,
 ) -> Result<Option<Place>, OxcDiagnostic> {
-    let result = lower_identifier_for_assignment(
-        builder,
-        span,
-        id.span,
-        kind,
-        id.name,
-        builder.scope().resolve_reference(id),
-    )?;
+    let symbol = builder.scope().resolve_reference(id);
+    let result = lower_identifier_for_assignment(builder, span, id.span, kind, id.name, symbol)?;
     match result {
         None => Ok(None),
         Some(IdentifierForAssignment::Global { name }) => {
             let t = lower_value_to_temporary(
                 builder,
-                InstructionValue::StoreGlobal { name, value, span: Some(span) },
+                InstructionValue::StoreGlobal { symbol, name, value, span: Some(span) },
             )?;
             Ok(Some(t))
         }

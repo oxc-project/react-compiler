@@ -1,5 +1,6 @@
 //! SWC stores comments separately from the syntax tree, keyed by absolute
 //! byte positions. Restrict every operation to the current source file.
+use super::functions::FunctionKey;
 use react_compiler_core::{options::PluginOptions, suppression::Suppressions};
 use swc_common::{BytePos, Span, comments::SingleThreadedComments};
 
@@ -25,8 +26,8 @@ pub fn suppressions(
 // moving comments on skipped roots or other files sharing the parser store.
 pub fn reattach(
     comments: &SingleThreadedComments,
-    roots: &[Span],
-    edits: &rustc_hash::FxHashMap<u32, super::codegen::Output>,
+    roots: &[(Span, FunctionKey)],
+    edits: &rustc_hash::FxHashMap<FunctionKey, super::codegen::Output>,
 ) {
     use swc_common::Spanned;
     use swc_ecma_ast::{Expr, Stmt};
@@ -55,16 +56,16 @@ pub fn reattach(
     let mut moved = Vec::new();
     for (is_leading, store) in [(true, &mut *leading), (false, &mut *trailing)] {
         store.retain(|pos, group| {
-            let Some(index) = roots.partition_point(|s| s.lo < *pos).checked_sub(1) else {
+            let Some(index) = roots.partition_point(|(s, _)| s.lo < *pos).checked_sub(1) else {
                 return true;
             };
-            let root = roots[index];
+            let (root, key) = roots[index];
             if *pos >= root.hi {
                 return true;
             }
-            let target = anchors.entry(root.lo).or_insert_with(|| {
+            let target = anchors.entry(key).or_insert_with(|| {
                 let mut target = Anchors::default();
-                edits[&root.lo.0].body.visit_with(&mut target);
+                edits[&key].body.visit_with(&mut target);
                 target.statements.sort_unstable();
                 target
             });

@@ -169,17 +169,16 @@ impl<
 > ModuleRoots<'_, F, S>
 {
     fn direct(&mut self, init: &swc::Expr, name: Option<&str>, wrapper: bool) -> bool {
-        match init.unwrap_parens() {
-            swc::Expr::Arrow(a) => self.candidate(Root::Arrow(a), a.span.lo.0, name, wrapper),
-            swc::Expr::Fn(f) => {
-                self.candidate(Root::Expression(f), f.function.span.lo.0, name, wrapper)
-            }
+        let init = if wrapper { typescript::unwrap_expression(init) } else { init.unwrap_parens() };
+        match init {
+            swc::Expr::Arrow(a) => self.candidate(Root::Arrow(a), name, wrapper),
+            swc::Expr::Fn(f) => self.candidate(Root::Expression(f), name, wrapper),
             _ => return false,
         }
         true
     }
-    fn root(&mut self, root: Root<'_>, start: u32) {
-        self.candidate(root, start, None, false);
+    fn root(&mut self, root: Root<'_>) {
+        self.candidate(root, None, false);
     }
     fn nested(&mut self, root: Root<'_>) {
         let mut bindings =
@@ -202,6 +201,12 @@ impl<
         }
     }
 
+    fn method(&mut self, key: &swc::PropName, f: &swc::Function) {
+        if self.settings.mode.is_some_and(|m| m != CompilationMode::All) {
+            key.visit_with(self);
+            self.nested_function(f);
+        }
+    }
     fn nested_function(&mut self, f: &swc::Function) {
         let mut bindings =
             OuterBindings { scopes: &mut self.scopes, region: Region::Function, error: None };
@@ -211,8 +216,9 @@ impl<
         f.body.visit_with(&mut bindings);
         f.visit_children_with(self);
     }
-    fn candidate(&mut self, root: Root<'_>, start: u32, name: Option<&str>, wrapper: bool) {
-        if !(self.select)(start - self.base) {
+    fn candidate(&mut self, root: Root<'_>, name: Option<&str>, wrapper: bool) {
+        let offset = syntax::span(&root.span(), self.base).start;
+        if !(self.select)(offset) {
             return;
         }
         let kind = if let Some(mode) = self.settings.mode {
@@ -256,7 +262,7 @@ impl<
                 ),
             }
         })();
-        (self.visit)(start - base, root, scopes, ctx, hir);
+        (self.visit)(offset, root, scopes, ctx, hir);
         scopes.clear_function();
     }
 }
@@ -271,12 +277,14 @@ impl<
     fn visit_class(&mut self, _: &swc::Class) {}
     fn visit_ts_module_decl(&mut self, _: &swc::TsModuleDecl) {}
     fn visit_method_prop(&mut self, method: &swc::MethodProp) {
-        if self.settings.mode.is_some_and(|m| m != CompilationMode::All) {
-            self.nested_function(&method.function);
-        }
+        self.method(&method.key, &method.function);
     }
-    fn visit_setter_prop(&mut self, _: &swc::SetterProp) {}
-    fn visit_getter_prop(&mut self, _: &swc::GetterProp) {}
+    fn visit_setter_prop(&mut self, prop: &swc::SetterProp) {
+        self.method(&prop.key, &prop.function);
+    }
+    fn visit_getter_prop(&mut self, prop: &swc::GetterProp) {
+        self.method(&prop.key, &prop.function);
+    }
     // All-functions mode follows OXC's program-scope restriction. The
     // explicit selector and the HIR runner keep their wider traversal.
     fn visit_stmt(&mut self, stmt: &swc::Stmt) {
@@ -310,13 +318,20 @@ impl<
         }
     }
     fn visit_var_declarator(&mut self, var: &swc::VarDeclarator) {
-        if self.settings.mode.is_some()
-            && let (swc::Pat::Ident(id), Some(init)) = (&var.name, &var.init)
-            && self.direct(init, Some(&id.sym), false)
-        {
+        if self.settings.mode.is_none() {
+            var.visit_children_with(self);
             return;
         }
-        var.visit_children_with(self);
+        // Like OXC's discovery walk, only inspect the initializer, not
+        // functions inside a destructuring pattern's default values.
+        if let Some(init) = &var.init {
+            if let swc::Pat::Ident(id) = &var.name
+                && self.direct(init, Some(&id.sym), false)
+            {
+                return;
+            }
+            init.visit_with(self);
+        }
     }
     fn visit_call_expr(&mut self, call: &swc::CallExpr) {
         if self.settings.mode.is_some() && discovery::wrapper(call) {
@@ -330,21 +345,21 @@ impl<
         }
     }
     fn visit_arrow_expr(&mut self, a: &swc::ArrowExpr) {
-        self.root(Root::Arrow(a), a.span.lo.0);
+        self.root(Root::Arrow(a));
     }
     fn visit_fn_expr(&mut self, f: &swc::FnExpr) {
-        self.root(Root::Expression(f), f.function.span.lo.0);
+        self.root(Root::Expression(f));
     }
     fn visit_fn_decl(&mut self, f: &swc::FnDecl) {
         if f.function.body.is_some() {
-            self.root(Root::Declaration(&f.function, Some(&f.ident)), f.function.span.lo.0);
+            self.root(Root::Declaration(&f.function, Some(&f.ident)));
         }
     }
     fn visit_export_default_decl(&mut self, d: &swc::ExportDefaultDecl) {
         if let swc::DefaultDecl::Fn(f) = &d.decl
             && f.function.body.is_some()
         {
-            self.root(Root::Declaration(&f.function, f.ident.as_ref()), f.function.span.lo.0);
+            self.root(Root::Declaration(&f.function, f.ident.as_ref()));
         }
     }
 }
