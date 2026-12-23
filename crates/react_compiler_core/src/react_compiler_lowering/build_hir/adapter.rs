@@ -65,6 +65,11 @@ impl<'a> Context<'a> {
         }
     }
 
+    /// Original symbols and their lowered identifiers, including nested scopes.
+    pub fn bindings(&self) -> &FxIndexMap<SymbolId, IdentifierId> {
+        &self.shared.bindings
+    }
+
     pub fn declaration(&mut self, symbol: SymbolId, span: Span) {
         self.locations.decl_spans.entry(symbol).or_insert(span);
     }

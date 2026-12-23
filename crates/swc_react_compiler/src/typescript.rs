@@ -225,11 +225,14 @@ pub fn replace_arrow_params(f: &mut js::ArrowExpr, mut params: Vec<js::Pat>, kee
 // subtree once, then transfer ownership when its instruction is emitted.
 #[derive(Default)]
 pub struct Preserved {
+    pub bindings:
+        rustc_hash::FxHashMap<js::Id, react_compiler_core::react_compiler_hir::IdentifierId>,
     pub casts: rustc_hash::FxHashMap<u32, Box<TsType>>,
     pub enums: rustc_hash::FxHashMap<u32, Box<js::TsEnumDecl>>,
 }
 impl Preserved {
     pub fn clear(&mut self) {
+        self.bindings.clear();
         self.casts.clear();
         self.enums.clear();
     }
@@ -282,4 +285,29 @@ pub fn rebind_enums(stmts: &mut [js::Stmt], target: swc_common::SyntaxContext) {
             stmt.visit_mut_with(&mut mover);
         }
     }
+}
+
+/// In a type query only the leftmost name is a reference to a value binding.
+/// The qualifier on the right is a property name, even when it shadows a local.
+pub fn rebind_queries(ty: &mut TsType, resolve: impl Fn(&js::Id) -> Option<js::Ident>) {
+    use swc_ecma_visit::{VisitMut, VisitMutWith};
+    struct Queries<F>(F);
+    impl<F: Fn(&js::Id) -> Option<js::Ident>> VisitMut for Queries<F> {
+        fn visit_mut_ts_type_query(&mut self, query: &mut js::TsTypeQuery) {
+            if let js::TsTypeQueryExpr::TsEntityName(name) = &mut query.expr_name {
+                let mut left = name;
+                while let TsEntityName::TsQualifiedName(qualified) = left {
+                    left = &mut qualified.left;
+                }
+                if let TsEntityName::Ident(id) = left
+                    && let Some(next) = (self.0)(&id.to_id())
+                {
+                    id.sym = next.sym;
+                    id.ctxt = next.ctxt;
+                }
+            }
+            query.visit_mut_children_with(self);
+        }
+    }
+    ty.visit_mut_with(&mut Queries(resolve));
 }

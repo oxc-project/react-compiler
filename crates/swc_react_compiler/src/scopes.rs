@@ -47,6 +47,20 @@ impl<'a> SwcScopes<'a> {
     pub fn new(source: &'a str) -> Self {
         Self { source, parents: vec![ROOT], bindings: vec![Vec::new()], ..Self::default() }
     }
+    pub fn has_binding(&self, id: &swc::Ident) -> bool {
+        self.symbols.contains_key(&id.to_id())
+    }
+
+    pub fn index_type_queries(&mut self, ctx: &Context<'_>) {
+        let types = self.types.get_mut();
+        if !types.casts.is_empty() {
+            for (&symbol, &identifier) in ctx.bindings() {
+                let (id, _) = self.symbols.get_index(symbol.index()).unwrap();
+                types.bindings.insert(id.clone(), identifier);
+            }
+        }
+    }
+
     pub fn bind(
         &mut self,
         id: &swc::Ident,

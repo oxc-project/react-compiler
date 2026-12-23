@@ -576,7 +576,7 @@ impl<'a> Backend<'a, '_> {
                 ..
             } => {
                 let expr = self.place(value)?;
-                let Some(type_ann) =
+                let Some(mut type_ann) =
                     self.bindings.types.borrow_mut().casts.remove(&annotation.start)
                 else {
                     if !*satisfies && annotation.source_text(self.bindings.source) == "const" {
@@ -587,6 +587,10 @@ impl<'a> Backend<'a, '_> {
                     }
                     return Err(unsupported("missing TypeScript annotation"));
                 };
+                super::super::typescript::rebind_queries(&mut type_ann, |id| {
+                    let identifier = *self.bindings.types.borrow().bindings.get(id)?;
+                    self.local(identifier).ok()
+                });
                 if *satisfies {
                     Box::new(Expr::TsSatisfies(js::TsSatisfiesExpr { span: SP, expr, type_ann }))
                 } else {

@@ -435,6 +435,7 @@ fn compile_selected(
                 if explicit && opted_out {
                     return Ok(FunctionResult::Skipped("opt-out directive"));
                 }
+                scopes.index_type_queries(&ctx);
                 file.run(
                     hir,
                     &mut ctx.env,
@@ -710,6 +711,7 @@ impl File<'_> {
                         self.base.0,
                     )?;
                     let hir = ctx.lower(&local, function)?;
+                    local.index_type_queries(&ctx);
                     self.run(hir, &mut ctx.env, &mut local, names, context, target)
                 })();
                 scopes.external = local.external;

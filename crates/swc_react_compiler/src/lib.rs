@@ -64,7 +64,19 @@ impl ModuleBindings<'_, '_> {
 
 impl Visit for ModuleBindings<'_, '_> {
     fn visit_expr(&mut self, _: &swc::Expr) {}
-    fn visit_ts_module_decl(&mut self, _: &swc::TsModuleDecl) {}
+    fn visit_ts_module_decl(&mut self, module: &swc::TsModuleDecl) {
+        if let swc::TsModuleName::Ident(id) = &module.id
+            && !module.declare
+            && !self.scopes.has_binding(id)
+        {
+            self.bind(id, BindingKind::Local);
+        }
+    }
+    fn visit_ts_enum_decl(&mut self, decl: &swc::TsEnumDecl) {
+        if !decl.declare && !self.scopes.has_binding(&decl.id) {
+            self.bind(&decl.id, BindingKind::Local);
+        }
+    }
     fn visit_class_decl(&mut self, c: &swc::ClassDecl) {
         if !c.declare {
             self.bind(&c.ident, BindingKind::Local);
