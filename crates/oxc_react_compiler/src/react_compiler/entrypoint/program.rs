@@ -2827,10 +2827,12 @@ fn ox_apply_hoisted_gating<'a>(
         unreachable!()
     };
     let id = original.id.as_ref().unwrap().clone_in(ast.allocator());
-    let condition = context.new_uid(&format!("{gate}_result"));
-    let unoptimized = context.new_uid(&format!("{}_unoptimized", id.name));
+    // Unlike the TS implementation, use a hoisted function binding for
+    // dispatch. Early calls see the original, even on re-entry to a block.
+    // The gate runs once in place and selects the target for later calls.
+    let selected = context.new_uid(&format!("{}_selected", id.name));
     let optimized = context.new_uid(&format!("{}_optimized", id.name));
-    original.id.as_mut().unwrap().name = unoptimized;
+    original.id.as_mut().unwrap().name = selected;
     compiled.id.as_mut().unwrap().name = optimized;
     original.r#type = FunctionType::FunctionDeclaration;
     compiled.r#type = FunctionType::FunctionDeclaration;
@@ -2881,16 +2883,7 @@ fn ox_apply_hoisted_gating<'a>(
     let body = FunctionBody::boxed(
         SPAN,
         [],
-        [
-            Statement::new_if_statement(
-                SPAN,
-                Expression::new_identifier(SPAN, condition, ast),
-                Statement::new_return_statement(SPAN, Some(call(optimized)), ast),
-                None,
-                ast,
-            ),
-            Statement::new_return_statement(SPAN, Some(call(unoptimized)), ast),
-        ],
+        [Statement::new_return_statement(SPAN, Some(call(selected)), ast)],
         ast,
     );
     let wrapper = CodegenFunction {
@@ -2909,16 +2902,22 @@ fn ox_apply_hoisted_gating<'a>(
     oxc_ast_visit::VisitMut::visit_program(&mut visitor, program);
     let decls = vec![
         Statement::FunctionDeclaration(compiled),
-        // Unlike the TS implementation, hoist the result binding as well as
-        // the wrapper. An eager call before the declaration sees undefined
-        // and uses the original function. The gate still runs once in place.
-        ox_build_gated_decl(
+        Statement::new_if_statement(
+            SPAN,
+            ox_gating_call(ast, gate),
+            Statement::new_expression_statement(
+                SPAN,
+                Expression::new_assignment_expression(
+                    SPAN,
+                    AssignmentOperator::Assign,
+                    AssignmentTarget::new_assignment_target_identifier(SPAN, selected, ast),
+                    Expression::new_identifier(SPAN, optimized, ast),
+                    ast,
+                ),
+                ast,
+            ),
+            None,
             ast,
-            &ox_gating_call(ast, gate),
-            condition.as_str(),
-            SPAN,
-            SPAN,
-            VariableDeclarationKind::Var,
         ),
         Statement::FunctionDeclaration(original),
     ];

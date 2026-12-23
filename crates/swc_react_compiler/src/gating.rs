@@ -25,9 +25,8 @@ impl Visit for References {
 }
 
 struct Hoisted {
-    result: Ident,
     optimized: Ident,
-    original: Ident,
+    selected: Ident,
 }
 struct Gate {
     callee: Ident,
@@ -42,7 +41,6 @@ pub struct Gates {
     plans: FxHashMap<u32, Gate>,
     before: Vec<Stmt>,
     default_export: Option<Ident>,
-    var_scope: Option<SyntaxContext>,
 }
 
 impl Gates {
@@ -68,8 +66,7 @@ impl Gates {
         {
             let mut local = |hint: String| Ident::new(names.unique(&hint).into(), SP, id.ctxt);
             Some(Hoisted {
-                result: local(format!("{}_result", callee.sym)),
-                original: local(format!("{}_unoptimized", id.sym)),
+                selected: local(format!("{}_selected", id.sym)),
                 optimized: local(format!("{}_optimized", id.sym)),
             })
         } else {
@@ -83,16 +80,24 @@ impl Gates {
         let compiled = gate.function(&original.function);
         let top = gate.callee.ctxt;
         let test = invoke(gate.callee, vec![]);
-        if let Some(mut h) = gate.hoisted {
-            // Unlike the TS implementation, hoist the gate result too. A
-            // synchronous early call safely falls back to the original.
-            h.result.ctxt = self.var_scope.unwrap_or(top);
-            // Preserve the hoisted name when e.g. memo(Foo) precedes Foo.
-            // Evaluate the gate once, then forward each argument including rest.
+        if let Some(h) = gate.hoisted {
+            // Unlike the TS implementation, dispatch through the hoisted
+            // original binding. It starts fresh for each block activation.
             let wrapper = h.wrapper(&original.function, id.clone(), top);
+            let select = Expr::Assign(AssignExpr {
+                span: SP,
+                op: AssignOp::Assign,
+                left: h.selected.clone().into(),
+                right: Box::new(Expr::Ident(h.optimized.clone())),
+            });
             self.before.push(Stmt::Decl(function(h.optimized, compiled)));
-            self.before.push(Stmt::Decl(variable(h.result, test, VarDeclKind::Var)));
-            self.before.push(Stmt::Decl(function(h.original, original.function)));
+            self.before.push(Stmt::If(IfStmt {
+                span: SP,
+                test,
+                cons: Box::new(Stmt::Expr(ExprStmt { span: SP, expr: Box::new(select) })),
+                alt: None,
+            }));
+            self.before.push(Stmt::Decl(function(h.selected, original.function)));
             return wrapper;
         }
         let mut optimized = FnExpr { ident: Some(id.clone()), function: compiled };
@@ -202,18 +207,10 @@ impl Hoisted {
             }
             params.push(pat.into());
         }
-        let forward = |id: &Ident| {
-            Stmt::Return(ReturnStmt { span: SP, arg: Some(invoke(id.clone(), args.clone())) })
-        };
-        let stmts = vec![
-            Stmt::If(IfStmt {
-                span: SP,
-                test: Box::new(Expr::Ident(self.result.clone())),
-                cons: Box::new(forward(&self.optimized)),
-                alt: None,
-            }),
-            forward(&self.original),
-        ];
+        let stmts = vec![Stmt::Return(ReturnStmt {
+            span: SP,
+            arg: Some(invoke(self.selected.clone(), args)),
+        })];
         function(
             name,
             Box::new(Function {
@@ -227,17 +224,6 @@ impl Hoisted {
 }
 
 impl VisitMut for Gates {
-    fn visit_mut_function(&mut self, f: &mut Function) {
-        let parent = self.var_scope.replace(f.ctxt);
-        f.visit_mut_children_with(self);
-        self.var_scope = parent;
-    }
-    fn visit_mut_arrow_expr(&mut self, f: &mut ArrowExpr) {
-        let parent = self.var_scope.replace(f.ctxt);
-        f.visit_mut_children_with(self);
-        self.var_scope = parent;
-    }
-
     fn visit_mut_expr(&mut self, e: &mut Expr) {
         let start = match e {
             Expr::Fn(f) => Some(f.function.span.lo.0),

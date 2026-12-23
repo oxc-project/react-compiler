@@ -21,13 +21,12 @@ function Greeting_optimized(t0) {
 	}
 	return t1;
 }
-var isForgetEnabled_Fixtures_result = isForgetEnabled_Fixtures();
-function Greeting_unoptimized({ name }) {
+if (isForgetEnabled_Fixtures()) Greeting_selected = Greeting_optimized;
+function Greeting_selected({ name }) {
 	return <span>{name}</span>;
 }
 function Greeting(arg0) {
-	if (isForgetEnabled_Fixtures_result) return Greeting_optimized(arg0);
-	return Greeting_unoptimized(arg0);
+	return Greeting_selected(arg0);
 }
 export const FIXTURE_ENTRYPOINT = {
 	fn: isForgetEnabled_Fixtures() ? (props) => {
