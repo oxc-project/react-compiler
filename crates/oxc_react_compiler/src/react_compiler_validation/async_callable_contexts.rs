@@ -20,11 +20,12 @@ use crate::{
 };
 
 type Captures = FxHashMap<IdentifierId, FxHashSet<IdentifierId>>;
-type PersistentCaptures = CowRadixTree<Rc<FxHashSet<IdentifierId>>>;
+/// The values that each binding can have. Snapshots share what doesn't differ.
+pub(super) type PersistentCaptures = CowRadixTree<Rc<FxHashSet<IdentifierId>>>;
 type Properties = FxHashMap<Option<String>, Values>;
 
 #[inline]
-fn id_key(id: IdentifierId) -> u32 {
+pub(super) fn id_key(id: IdentifierId) -> u32 {
     id.index() as u32
 }
 
@@ -41,14 +42,6 @@ fn identities_to_set(tree: &CowRadixTree<()>) -> FxHashSet<IdentifierId> {
     set
 }
 
-fn captures_to_map(tree: &PersistentCaptures) -> Captures {
-    let mut map = Captures::default();
-    tree.for_each(|k, set| {
-        map.insert(key_id(k), (**set).clone());
-    });
-    map
-}
-
 fn merge_rc_id_set(
     dst: &mut Rc<FxHashSet<IdentifierId>>,
     src: &Rc<FxHashSet<IdentifierId>>,
@@ -60,7 +53,10 @@ fn merge_rc_id_set(
     true
 }
 
-fn merge_persistent_captures(dst: &mut PersistentCaptures, src: &PersistentCaptures) -> bool {
+pub(super) fn merge_persistent_captures(
+    dst: &mut PersistentCaptures,
+    src: &PersistentCaptures,
+) -> bool {
     dst.merge_with_fn(src, merge_rc_id_set)
 }
 
@@ -556,7 +552,7 @@ pub(super) struct AsyncInvocation {
     pub deferred_captures: FxHashSet<IdentifierId>,
     pub snapshot_captures: FxHashSet<IdentifierId>,
     pub eager_captures: FxHashSet<IdentifierId>,
-    pub context_values: Rc<Captures>,
+    pub context_values: PersistentCaptures,
 }
 
 pub(super) struct AsyncCallables {
@@ -1084,9 +1080,10 @@ impl CallableState {
                 }
             }
         }
-        let mut contexts = captures_to_map(&callable.context_values);
+        let mut contexts = callable.context_values.clone();
         for &binding in &callable.meta.eager_captures {
-            contexts.insert(binding, self.capture(binding, &callable).observed);
+            let observed = self.capture(binding, &callable).observed;
+            contexts.insert(id_key(binding), Rc::new(observed));
         }
         for &binding in callable.meta.deferred_captures.union(&callable.meta.snapshot_captures) {
             let mut capture = self.capture(binding, &callable);
@@ -1113,7 +1110,7 @@ impl CallableState {
             eager_captures: callable.meta.eager_captures.clone(),
             deferred_captures: callable.meta.deferred_captures.clone(),
             snapshot_captures: callable.meta.snapshot_captures.clone(),
-            context_values: Rc::new(contexts),
+            context_values: contexts,
         }
     }
 
@@ -1181,22 +1178,22 @@ impl CallableState {
                 eager_captures: FxHashSet::default(),
                 deferred_captures: FxHashSet::default(),
                 snapshot_captures: FxHashSet::default(),
-                context_values: Rc::new(Captures::default()),
+                context_values: PersistentCaptures::new(),
             };
         }
-        let mut contexts = captures_to_map(&self.context_values);
+        let mut contexts = self.context_values.clone();
         let mut deferred_captures = FxHashSet::default();
         self.pending.for_each(|k, capture| {
             let binding = key_id(k);
             deferred_captures.insert(binding);
-            contexts.insert(binding, capture.observed.clone());
+            contexts.insert(k, Rc::new(capture.observed.clone()));
         });
         AsyncInvocation {
             reassignment: None,
             eager_captures: FxHashSet::default(),
             deferred_captures,
             snapshot_captures: FxHashSet::default(),
-            context_values: Rc::new(contexts),
+            context_values: contexts,
         }
     }
 

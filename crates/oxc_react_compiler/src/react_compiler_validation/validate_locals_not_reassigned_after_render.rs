@@ -5,7 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, rc::Rc};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::smallvec;
@@ -13,7 +13,10 @@ use smallvec::smallvec;
 use oxc_diagnostics::OxcDiagnostic;
 use oxc_index::IndexSlice;
 
-use super::async_callable_contexts::{ReturnedCallables, infer_async_callable_contexts};
+use super::async_callable_contexts::{
+    PersistentCaptures, ReturnedCallables, id_key, infer_async_callable_contexts,
+    merge_persistent_captures,
+};
 use crate::{
     diagnostics,
     react_compiler_hir::{
@@ -23,12 +26,12 @@ use crate::{
         type_config::AliasingEffectConfig,
         visitors::{
             IdentifierIdList, PlaceList, each_instruction_lvalue_ids,
-            each_instruction_value_operand, each_terminal_operand,
+            each_instruction_value_operand, each_terminal_operand, each_terminal_successor,
         },
     },
 };
 
-type ContextValues = FxHashMap<IdentifierId, FxHashSet<IdentifierId>>;
+type ContextValues = PersistentCaptures;
 type CapturedContexts = FxHashMap<IdentifierId, FxHashSet<IdentifierId>>;
 type HoistedFunctionValues = FxHashMap<IdentifierId, IdentifierId>;
 type CorrelatedValues = FxHashMap<IdentifierId, Vec<(Option<BlockId>, IdentifierId)>>;
@@ -330,7 +333,12 @@ fn insert_context_value(
     context_identifier: IdentifierId,
     value: IdentifierId,
 ) {
-    context_values.entry(context_identifier).or_default().insert(value);
+    let key = id_key(context_identifier);
+    if let Some(values) = context_values.get_mut(key) {
+        Rc::make_mut(values).insert(value);
+    } else {
+        replace_context_value(context_values, context_identifier, value);
+    }
 }
 
 fn replace_context_value(
@@ -340,11 +348,11 @@ fn replace_context_value(
 ) {
     let mut values = FxHashSet::default();
     values.insert(value);
-    context_values.insert(context_identifier, values);
+    context_values.insert(id_key(context_identifier), Rc::new(values));
 }
 
 fn clear_context_value(context_values: &mut ContextValues, context_identifier: IdentifierId) {
-    context_values.insert(context_identifier, FxHashSet::default());
+    context_values.insert(id_key(context_identifier), Rc::default());
 }
 
 fn replace_correlated_value(
@@ -362,20 +370,14 @@ fn clear_correlated_value(
     correlated_values.insert(context_identifier, Vec::new());
 }
 
-fn merge_context_values(target: &mut ContextValues, source: &ContextValues) {
-    for (&context_identifier, values) in source {
-        target.entry(context_identifier).or_default().extend(values);
-    }
-}
-
 fn connect_context_value(
     context_values: &ContextValues,
     context_identifier: IdentifierId,
     target: IdentifierId,
     propagation_edges: &mut FxHashMap<IdentifierId, Vec<IdentifierId>>,
 ) {
-    if let Some(values) = context_values.get(&context_identifier) {
-        for &value in values {
+    if let Some(values) = context_values.get(id_key(context_identifier)) {
+        for &value in values.iter() {
             propagation_edges.entry(value).or_default().push(target);
         }
     } else {
@@ -414,7 +416,7 @@ fn find_reassignment_for_operand(
         }
         sources.captured_contexts.get(&identifier).and_then(|contexts| {
             contexts.iter().find_map(|&context_identifier| {
-                if let Some(values) = context_values.get(&context_identifier) {
+                if let Some(values) = context_values.get(id_key(context_identifier)) {
                     values.iter().find_map(|&value| {
                         visit_value(value, context_values, context_block, sources, visited)
                     })
@@ -432,7 +434,7 @@ fn find_reassignment_for_operand(
         captured_contexts,
         correlated_values,
     };
-    if let Some(values) = context_values.get(&identifier) {
+    if let Some(values) = context_values.get(id_key(identifier)) {
         values
             .iter()
             .find_map(|&value| visit_value(value, context_values, None, &sources, &mut visited))
@@ -517,43 +519,39 @@ fn context_values_at_block_entry(
     let block = &func.body.blocks[&block_id];
     let mut values = ContextValues::default();
     if block_id == func.body.entry {
-        merge_context_values(&mut values, initial);
+        merge_persistent_captures(&mut values, initial);
     }
     for predecessor in &block.preds {
         if let Some(predecessor_values) = values_by_block.get(predecessor) {
-            merge_context_values(&mut values, predecessor_values);
+            merge_persistent_captures(&mut values, predecessor_values);
         }
     }
     values
 }
 
+/// The values that `context_identifier` can have at the start of a block, each with
+/// the predecessor it comes from.
 fn correlated_context_values_at_block_entry(
     func: &HirFunction,
     block_id: BlockId,
+    context_identifier: IdentifierId,
     initial: &ContextValues,
     values_by_block: &FxHashMap<BlockId, ContextValues>,
-) -> CorrelatedValues {
-    let block = &func.body.blocks[&block_id];
-    let mut sources = CorrelatedValues::default();
-    if block_id == func.body.entry {
-        for (&context_identifier, values) in initial {
-            sources
-                .entry(context_identifier)
-                .or_default()
-                .extend(values.iter().map(|&value| (None, value)));
-        }
+) -> Option<Vec<(Option<BlockId>, IdentifierId)>> {
+    let mut sources: Option<Vec<_>> = None;
+    if block_id == func.body.entry
+        && let Some(values) = initial.get(id_key(context_identifier))
+    {
+        sources.get_or_insert_default().extend(values.iter().map(|&value| (None, value)));
     }
-    for predecessor in &block.preds {
-        if let Some(predecessor_values) = values_by_block.get(predecessor) {
-            for (&context_identifier, values) in predecessor_values {
-                let context_sources = sources.entry(context_identifier).or_default();
-                for &value in values {
-                    let source = (Some(*predecessor), value);
-                    if !context_sources.contains(&source) {
-                        context_sources.push(source);
-                    }
-                }
-            }
+    for predecessor in &func.body.blocks[&block_id].preds {
+        if let Some(values) = values_by_block
+            .get(predecessor)
+            .and_then(|predecessor_values| predecessor_values.get(id_key(context_identifier)))
+        {
+            sources
+                .get_or_insert_default()
+                .extend(values.iter().map(|&value| (Some(*predecessor), value)));
         }
     }
     sources
@@ -596,7 +594,7 @@ fn update_context_values(
         | InstructionValue::PrefixUpdateContext { lvalue, .. } => (lvalue.identifier, None),
         _ => return,
     };
-    if only_tracked && !values.contains_key(&identifier) {
+    if only_tracked && !values.contains_key(id_key(identifier)) {
         return;
     }
     if let Some(replacement) = replacement {
@@ -679,9 +677,13 @@ fn infer_context_values_by_block(
     }
 
     let mut values_by_block: FxHashMap<BlockId, ContextValues> = FxHashMap::default();
+    let mut queued: FxHashSet<BlockId> = func.body.blocks.keys().copied().collect();
     loop {
         let mut changed = false;
         for (&block_id, block) in &func.body.blocks {
+            if !queued.remove(&block_id) {
+                continue;
+            }
             let mut values =
                 context_values_at_block_entry(func, block_id, &initial, &values_by_block);
             for &instruction_id in &block.instructions {
@@ -690,6 +692,7 @@ fn infer_context_values_by_block(
             }
             if values_by_block.get(&block_id) != Some(&values) {
                 values_by_block.insert(block_id, values);
+                queued.extend(each_terminal_successor(&block.terminal));
                 changed = true;
             }
         }
@@ -745,12 +748,8 @@ fn get_context_reassignment(
             &initial_context_values,
             &context_values_by_block,
         );
-        let mut correlated_context_values = correlated_context_values_at_block_entry(
-            func,
-            block_id,
-            &initial_context_values,
-            &context_values_by_block,
-        );
+        // Bindings stored in this block. The others still have their values from its entry.
+        let mut correlated_context_values = CorrelatedValues::default();
         for phi in &block.phis {
             correlated_values.insert(
                 phi.place.identifier,
@@ -852,6 +851,15 @@ fn get_context_reassignment(
                         correlated_context_values
                             .get(&place.identifier)
                             .cloned()
+                            .or_else(|| {
+                                correlated_context_values_at_block_entry(
+                                    func,
+                                    block_id,
+                                    place.identifier,
+                                    &initial_context_values,
+                                    &context_values_by_block,
+                                )
+                            })
                             .unwrap_or_else(|| vec![(None, place.identifier)]),
                     );
                     connect_context_value(
