@@ -326,7 +326,14 @@ fn run_compile_fn<'a, const EMIT: bool>(
 
     align_method_call_scopes(&mut hir, env);
 
-    align_object_method_scopes(&mut hir, env);
+    // Unlike the TS implementation, skip this pass when memoization is disabled
+    // (`outputMode: "ssr"`). `InferReactiveScopeVariables` does not run then, so no
+    // ObjectMethod or ObjectExpression has a scope and there is nothing to align. TS
+    // reaches the non-null scope invariant in this pass for every object method in SSR
+    // mode.
+    if env.enable_memoization() {
+        align_object_method_scopes(&mut hir, env);
+    }
 
     prune_unused_labels_hir(&mut hir);
 

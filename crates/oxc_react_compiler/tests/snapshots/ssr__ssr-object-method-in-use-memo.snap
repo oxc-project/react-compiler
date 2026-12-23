@@ -1,0 +1,17 @@
+---
+source: crates/oxc_react_compiler/tests/snapshot.rs
+input_file: crates/oxc_react_compiler/fixtures/ssr/ssr-object-method-in-use-memo.js
+---
+// @outputMode:"ssr"
+import { useMemo } from "react";
+function List(t0) {
+	const { items } = t0;
+	const rows = { first() {
+		return items[0];
+	} };
+	return <span>{rows.first()}</span>;
+}
+export const FIXTURE_ENTRYPOINT = {
+	fn: List,
+	params: [{ items: ["a", "b"] }]
+};
