@@ -67,3 +67,32 @@ Run `python3 tasks/frontends/compare.py BASELINE CANDIDATE --runs 4 --pairs 8`
 with the two executables. The harness checks fixture, rewrite and diagnostic
 counts. The [experiment log](HISTORY.md) records earlier measurements and
 intermediate designs.
+
+### Local arm64 macOS measurements
+
+The release harness at `243f6e1` used 1,853 JS and JSX modules and excluded
+zero after preflight. Inference rewrote 651 files. All-functions mode rewrote
+1,390. Each row shows the median milliseconds per corpus over four processes
+and 16 paired samples per process. The last column is the median paired time
+saved by native SWC against the resolved bridge, with the middle 50% in brackets.
+
+| Mode and timing   |    OXC |    SWC | Resolved bridge | Deferred bridge |        SWC time saved |
+| ----------------- | -----: | -----: | --------------: | --------------: | --------------------: |
+| Infer, end to end |  96.71 | 107.19 |          128.04 |          126.64 | 16.24% [16.02, 16.60] |
+| Infer, host AST   |  85.75 |  91.76 |          113.45 |          113.69 | 19.13% [18.92, 19.45] |
+| All, end to end   | 164.45 | 179.38 |          199.30 |          198.60 | 10.38% [10.06, 10.60] |
+| All, host AST     | 151.48 | 161.50 |          183.12 |          184.10 | 12.25% [11.96, 12.45] |
+
+These measurements exclude disk I/O, source maps and downstream bundler
+passes. The larger inference saving reflects the cost of the round trip even
+when a file has no eligible component. Neither the fixture mix nor the
+timing results predict a particular bundler's total build time.
+
+The separate OXC-only comparison used local `main` at `74c7405` and the
+same 2,195 files, including TypeScript and fixture-specific options. Over
+32 pairs, end-to-end compilation went from 192.44 to 182.58 ms (5.18%
+paired reduction), and lint from 166.12 to 161.42 ms (3.01%). Both builds
+rewrote 1,603 files and reported the same diagnostic counts. The release
+benchmark executable grew from 4,091,968 to 4,125,120 bytes (+0.81%).
+Two runs per executable with `/usr/bin/time -l` showed peak process memory
+footprints of 85.49–85.51 MB on main and 85.16–85.28 MB on the branch.
