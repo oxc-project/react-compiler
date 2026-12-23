@@ -203,6 +203,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "compiler-frontends"
+version = "0.0.0"
+dependencies = [
+ "convert_case",
+ "cow-utils",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_codegen",
+ "oxc_diagnostics",
+ "oxc_ecmascript",
+ "oxc_parser",
+ "oxc_react_compiler",
+ "oxc_semantic",
+ "oxc_span",
+ "oxc_syntax",
+ "react_compiler_core",
+ "swc_common",
+ "swc_ecma_ast",
+ "swc_ecma_codegen",
+ "swc_ecma_parser",
+ "swc_ecma_transforms_base",
+ "swc_ecma_transforms_react",
+ "swc_ecma_transforms_typescript",
+ "swc_ecma_visit",
+ "swc_react_compiler",
+]
+
+[[package]]
 name = "console"
 version = "0.16.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -373,34 +401,6 @@ checksum = "4bff1743d3da24557b54444a7ac6bb7b5730401a7ce6553d65bfee4665d81cfa"
 dependencies = [
  "swc_macros_common",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "frontend-poc"
-version = "0.0.0"
-dependencies = [
- "convert_case",
- "cow-utils",
- "oxc_allocator",
- "oxc_ast",
- "oxc_codegen",
- "oxc_diagnostics",
- "oxc_ecmascript",
- "oxc_parser",
- "oxc_react_compiler",
- "oxc_semantic",
- "oxc_span",
- "oxc_syntax",
- "react_compiler_core",
- "swc_common",
- "swc_ecma_ast",
- "swc_ecma_codegen",
- "swc_ecma_parser",
- "swc_ecma_transforms_base",
- "swc_ecma_transforms_react",
- "swc_ecma_transforms_typescript",
- "swc_ecma_visit",
- "swc_react_compiler",
 ]
 
 [[package]]

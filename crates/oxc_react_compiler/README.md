@@ -16,6 +16,7 @@ remain external values rather than runtime locals, hoisted bindings, or captured
 
 - `compile` — run the compiler and return a `CompileResult` with the rewrite to apply
   (via `CompileOutput::transform`) plus diagnostics.
+- `compile_with_outcomes` — also collect function decisions, spans, reasons and memo slot counts.
 - `lint` — report diagnostics only, without emitting code; each finding is tagged with its
   `ErrorCategory`.
 - `PluginOptions` — configure which functions are compiled and how.

@@ -21,6 +21,7 @@ type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Outcome {
+    NoRoots,
     Clean,
     Diagnostics,
     Stopped,
@@ -54,9 +55,6 @@ fn native(source: &str, source_type: SourceType) -> Result<Vec<Snapshot>> {
         }
         nested[id.index()] = true;
     }
-    if roots.is_empty() {
-        return Err("missing OXC function root".into());
-    }
     roots.sort_by_key(|(start, _)| *start);
     let mut dump = Vec::with_capacity(roots.len());
     let scope = ScopeResolver::new(&result.semantic);
@@ -82,9 +80,6 @@ fn from_swc(
     swc_react_compiler::lower_program(program, base, source, |start, ctx, hir| {
         snapshots.push((start, check(ctx.env, hir)));
     })?;
-    if snapshots.is_empty() {
-        return Err("missing SWC function root".into());
-    }
     snapshots.sort_by_key(|(start, _)| *start);
     snapshots.into_iter().map(|(_, result)| Ok(result?)).collect()
 }
@@ -148,7 +143,7 @@ fn compare(
         )
         .into());
     }
-    let mut outcome = Outcome::Clean;
+    let mut outcome = if actual.is_empty() { Outcome::NoRoots } else { Outcome::Clean };
     for (index, (swc, oxc)) in actual.iter().zip(&expected).enumerate() {
         let root = index + 1;
         if swc.stopped != oxc.stopped || swc.diagnostics != oxc.diagnostics {
@@ -194,7 +189,8 @@ fn compare(
         return Err(match outcome {
             Outcome::Stopped => "Matched early compiler bailout",
             Outcome::Diagnostics => "Matched compiler diagnostics",
-            Outcome::Clean => "Missing expected diagnostics",
+            Outcome::Clean => "Unexpected clean lowering",
+            Outcome::NoRoots => "Missing expected function roots",
         }
         .into());
     }
@@ -244,34 +240,39 @@ fn main() -> Result<()> {
         "{focused} focused function roots matched plus {diagnostic_roots} roots in diagnostic fixtures"
     );
 
-    // Keep a fixed manifest so dropping support for an input fails the run.
+    // Discover new fixtures automatically. Preserve the distinction between
+    // successful lowering, recoverable diagnostics and early bailouts.
     let root =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/oxc_react_compiler/fixtures");
-    let files = include_str!("../../../compiler-fixtures.txt").lines();
-    let mut matched = 0;
-    let mut functions = 0;
-    for name in files {
-        let source = fs::read_to_string(root.join(name))?;
-        functions += compare(&map, name, &source, false, Outcome::Clean)
-            .map_err(|e| format!("{name}: {e}"))?;
-        matched += 1;
-    }
-    println!("{functions} function roots in {matched} compiler fixture modules matched");
-
-    for (files, expected) in [
+    let mut exceptions = std::collections::BTreeMap::new();
+    for (files, outcome) in [
+        (include_str!("../../../no-roots.txt"), Outcome::NoRoots),
         (include_str!("../../../diagnostic-fixtures.txt"), Outcome::Diagnostics),
         (include_str!("../../../bailout-fixtures.txt"), Outcome::Stopped),
     ] {
-        for name in files.lines() {
-            let source = fs::read_to_string(root.join(name))?;
-            compare(&map, name, &source, false, expected).map_err(|e| format!("{name}: {e}"))?;
+        for file in files.lines() {
+            assert!(exceptions.insert(file, outcome).is_none(), "duplicate fixture {file}");
         }
-        println!(
-            "{expected:?} matched in {} additional compiler fixture modules",
-            files.lines().count()
-        );
     }
-    let corpus = frontend_poc::corpus::read();
+    let mut parser_errors = compiler_frontends::corpus::parser_errors();
+    let mut matched = 0;
+    let mut functions = 0;
+    for (name, path) in compiler_frontends::corpus::fixture_files(&root) {
+        if parser_errors.remove(name.as_str()).is_some() {
+            continue;
+        }
+        let expected = exceptions.remove(name.as_str()).unwrap_or(Outcome::Clean);
+        let source = fs::read_to_string(path)?;
+        functions +=
+            compare(&map, &name, &source, false, expected).map_err(|e| format!("{name}: {e}"))?;
+        matched += 1;
+    }
+    assert!(
+        parser_errors.is_empty() && exceptions.is_empty(),
+        "stale fixture expectations {exceptions:?} {parser_errors:?}"
+    );
+    println!("{functions} function roots in {matched} parseable compiler fixtures matched");
+    let corpus = compiler_frontends::corpus::read();
     for expr in &corpus {
         // Preserve the original expression, supply a mix of local and global bindings.
         let source = format!("function Component(props, x, y) {{ return {expr}; }}");

@@ -27,10 +27,12 @@ check:
 
 test:
   cargo test --workspace --all-features
-  cargo test --locked -p oxc_react_compiler -p frontend-poc perf_enter_ssa_cfg_many_sequential_blocks_fixture -- --ignored
-  cargo run --locked -p frontend-poc --bin numbers
-  cargo run --locked -p frontend-poc --bin configured
-  cargo run --locked -p frontend-poc --example host
+  cargo test --locked -p oxc_react_compiler -p compiler-frontends perf_enter_ssa_cfg_many_sequential_blocks_fixture -- --ignored
+  cargo run --locked -p compiler-frontends --bin numbers
+  cargo run --locked -p compiler-frontends --bin hir
+  cargo run --locked -p compiler-frontends --bin codegen
+  cargo run --locked -p compiler-frontends --bin configured
+  cargo run --locked -p compiler-frontends --example host
 
 lint:
   cargo clippy --workspace --all-targets --all-features -- --deny warnings

@@ -1,5 +1,5 @@
 mod alloc;
-use frontend_poc::{corpus, lower, oxc, swc};
+use compiler_frontends::{corpus, lower, oxc, swc};
 
 use std::hint::black_box;
 use std::time::Instant;

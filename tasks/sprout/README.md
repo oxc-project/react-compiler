@@ -1,11 +1,12 @@
 # Sprout
 
-Runtime conformance checks for Oxc's React Compiler fixtures. Run after installing
-workspace dependencies:
+Sprout runs the same fixtures through OXC and SWC. Each backend compiles and
+prints its own AST. Run the following commands after installing workspace dependencies.
 
 ```sh
 just sprout
 just sprout --filter sprout/
+just sprout --backend swc --filter gating
 pnpm --dir tasks/sprout test-harness
 ```
 

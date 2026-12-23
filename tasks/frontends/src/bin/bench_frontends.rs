@@ -197,14 +197,14 @@ fn verify(input: &Input, mode: CompilationMode) -> Result<([u64; 4], Counts)> {
                 return Err("diagnostic messages");
             }
             if code != *text {
-                if frontend_poc::output::same_default_arrow(&code, text, SourceType::jsx()) {
+                if compiler_frontends::output::same_default_arrow(&code, text, SourceType::jsx()) {
                     parenthesized = true;
                     continue;
                 }
                 if mode == CompilationMode::Infer
                     && GLOBALS.set(&Globals::new(), || {
                         let syntax = Syntax::Es(EsSyntax { jsx: true, ..Default::default() });
-                        let reference = frontend_poc::output::fixed_reference(text, syntax);
+                        let reference = compiler_frontends::output::fixed_reference(text, syntax);
                         normalized(&reference).is_ok_and(|fixed| code == fixed)
                     })
                 {

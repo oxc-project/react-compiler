@@ -5,7 +5,9 @@ import { format } from "helpers";
 type Props = { value: string; more?: Unused };
 const DEV = false;
 export const localFlag = DEV;
-export enum Tone { Blue }
+export enum Tone {
+  Blue,
+}
 export namespace Palette {
   export const tone = Tone.Blue;
 }

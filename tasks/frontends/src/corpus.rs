@@ -90,3 +90,37 @@ pub fn module_files(dir: &Path, ts: bool) -> Vec<std::path::PathBuf> {
     paths.sort();
     paths
 }
+
+/// All snapshot inputs, with portable paths for matching expected outcomes.
+pub fn fixture_files(root: &Path) -> impl Iterator<Item = (String, std::path::PathBuf)> + '_ {
+    [false, true].into_iter().flat_map(move |ts| module_files(root, ts)).map(move |path| {
+        let name = path
+            .strip_prefix(root)
+            .unwrap()
+            .iter()
+            .map(|s| s.to_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("/");
+        (name, path)
+    })
+}
+
+/// Known SWC TSX parser errors. The boolean records whether OXC accepted
+/// that input. The configured runner checks both sides of every exception.
+pub fn parser_errors() -> std::collections::BTreeMap<&'static str, bool> {
+    std::collections::BTreeMap::from([
+        ("error.todo-hir_fn_type_mismatch.js", false),
+        ("error.todo-hir_fn_type_mismatch_1.js", false),
+        ("error.todo-hir_fn_type_mismatch_2.js", false),
+        ("error.todo-hir_jsxtext_nbsp.js", false),
+        ("error.todo-hir_loc_diff_1.js", false),
+        ("error.todo-hir_silent_rust_fail.js", true),
+        ("error.todo-pattern2_type_to_object.js", false),
+        ("error.todo-pattern3_type_to_poly.js", false),
+        ("error.todo-round2_float_precision.js", false),
+        ("error.todo-round2_fn_type_component_to_other.js", false),
+        ("error.todo-round2_id_numbering.js", false),
+        ("error.todo-round2_identifier_diff.js", true),
+        ("error.todo-round2_severity_diff.js", false),
+    ])
+}

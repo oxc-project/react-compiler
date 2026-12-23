@@ -47,7 +47,7 @@ fn corpus() -> Vec<Input> {
     let dir =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/oxc_react_compiler/fixtures");
     let syntax = Syntax::Es(EsSyntax { jsx: true, ..Default::default() });
-    frontend_poc::corpus::javascript_files(&dir)
+    compiler_frontends::corpus::javascript_files(&dir)
         .into_iter()
         .filter_map(|path| {
             let source = fs::read_to_string(&path).unwrap();

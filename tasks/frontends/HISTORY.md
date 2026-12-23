@@ -1,3 +1,8 @@
+# Frontend experiment log
+
+These measurements and limitations describe earlier stages of the branch.
+See the [current test and benchmark guide](README.md) for the supported commands.
+
 # Borrowed AST views for React Compiler lowering
 
 This workspace member exercises both frontend libraries. The default workspace build excludes this harness and SWC. Run the following commands from the repository root.
@@ -5,7 +10,7 @@ This workspace member exercises both frontend libraries. The default workspace b
 ## Native output from both frontends
 
 ```sh
-cargo run -p frontend-poc --locked --bin codegen
+cargo run -p compiler-frontends --locked --bin codegen
 ```
 
 The [output runner](src/bin/codegen.rs) compiles 34 [focused fixtures](codegen/fixtures/)
@@ -35,7 +40,7 @@ static dispatch. Each adapter builds its own AST directly. See the
 ## Inference, TypeScript and configuration
 
 ```sh
-cargo run --locked -p frontend-poc --bin configured
+cargo run --locked -p compiler-frontends --bin configured
 ```
 
 The [configured runner](src/bin/configured.rs) compares 1,852 JS/JSX modules
@@ -78,9 +83,9 @@ after a source edit against Node's HMAC-SHA256 result.
 ## Native OXC, native SWC and the text round trip
 
 ```sh
-cargo build --locked --release -p frontend-poc --bin bench_frontends
-python3 tasks/frontend-poc/bench_frontends.py --runs 4 --samples 16
-python3 tasks/frontend-poc/bench_frontends.py --infer --runs 4 --samples 16
+cargo build --locked --release -p compiler-frontends --bin bench_frontends
+python3 tasks/frontends/bench_frontends.py --runs 4 --samples 16
+python3 tasks/frontends/bench_frontends.py --infer --runs 4 --samples 16
 ```
 
 [The Rust driver](src/bin/bench_frontends.rs) times the same source strings
@@ -107,7 +112,7 @@ to skip such modules entirely would avoid that cost.
 To run the same checks as CI without timing the compiler, use
 
 ```sh
-cargo run --locked -p frontend-poc --bin bench_frontends -- 0
+cargo run --locked -p compiler-frontends --bin bench_frontends -- 0
 ```
 
 The driver checks each input on all four paths before timing. It uses
@@ -283,12 +288,12 @@ Build [bench_swc](src/bin/bench_swc.rs) with each compiler revision and save
 the release binaries separately. Run from the repository root.
 
 ```sh
-cargo build -p frontend-poc --release --locked --bin bench_swc
-python3 tasks/frontend-poc/compare.py /path/to/baseline target/release/bench_swc --swc --runs 8 --pairs 10
+cargo build -p compiler-frontends --release --locked --bin bench_swc
+python3 tasks/frontends/compare.py /path/to/baseline target/release/bench_swc --swc --runs 8 --pairs 10
 ```
 
 To reproduce the two-pass baseline, copy `src/bin/bench_swc.rs`,
-`src/bin/bench_inputs/` and `src/corpus.rs` into the same paths under `tasks/frontend-poc` in a separate
+`src/bin/bench_inputs/` and `src/corpus.rs` into the same paths under `tasks/frontends` in a separate
 checkout of `4394c4d`. Omit the two marks from the call to `compile_components`
 there and insert the following before reading `compile_start.elapsed()`.
 Build that checkout with its own target directory.
@@ -351,7 +356,7 @@ The OXC and SWC harnesses have different inputs and timing boundaries.
 ## Real HIR from SWC
 
 ```sh
-cargo run -p frontend-poc --locked --bin hir
+cargo run -p compiler-frontends --locked --bin hir
 ```
 
 The [differential runner](src/bin/hir/main.rs) parses each input independently with SWC and OXC. SWC runs its resolver, then [indexes declarations](../../crates/swc_react_compiler/src/scopes.rs) by interned name and syntax context. The index supplies dense symbol IDs and import metadata. [Expression views](../../crates/swc_react_compiler/src/syntax.rs) borrow native SWC children and argument slices. Positions are normalized by subtracting the source file's starting byte.
@@ -374,7 +379,7 @@ The [snapshot checker](src/bin/hir/snapshot.rs) checks identifier consistency an
 
 The [focused suite](fixtures) includes 83 roots in 75 clean modules, 19 diagnostic examples and a destructured catch that stops lowering. All 984 corpus expressions run in eight contexts for 7,872 additional checks. Each expression appears in a plain return, inside TypeScript assertions, in a JSX callback, before a branch join, in a destructured array of objects, in a conditional member assignment, in an fbt parameter and in a loop with a destructuring assignment.
 
-The recursive scan covers 2,194 compiler fixtures. The [clean manifest](compiler-fixtures.txt) has 2,862 roots in 2,110 modules. The [diagnostic manifest](diagnostic-fixtures.txt) requires completed HIR plus matching diagnostics. The [bailout manifest](bailout-fixtures.txt) checks early failures separately, including any HIR available before an SSA failure. The runner compares every selected root and fails on changes between these categories. Pass file paths after `--` to check inputs individually. Individual runs expect clean HIR and report other outcomes separately.
+The recursive scan covers 2,194 compiler fixtures. The former clean manifest has 2,862 roots in 2,110 modules. The [diagnostic manifest](diagnostic-fixtures.txt) requires completed HIR plus matching diagnostics. The [bailout manifest](bailout-fixtures.txt) checks early failures separately, including any HIR available before an SSA failure. The runner compares every selected root and fails on changes between these categories. Pass file paths after `--` to check inputs individually. Individual runs expect clean HIR and report other outcomes separately.
 
 | Source          | Files | Matched without diagnostics | Matched with diagnostics | Matching early bailout | Outside comparison |
 | --------------- | ----: | --------------------------: | -----------------------: | ---------------------: | -----------------: |
@@ -392,7 +397,7 @@ The HIR runner uses the SWC lowering API and continues through type inference. S
 The default binary compares two ways of lowering the same expression from each of the native OXC and SWC trees.
 
 ```sh
-cargo run -p frontend-poc --release --locked
+cargo run -p compiler-frontends --release --locked --bin expressions
 ```
 
 Append `-- --dump` to see the instructions for each focused example. A run fails on an instruction mismatch, an unexpected optional-chain trace, or a heap allocation in a warmed lowering batch.
@@ -430,8 +435,8 @@ The arm64 assembly contained no indirect calls in any of the four lowering funct
 To inspect the generated code, run the following from this directory and look for the four `Lower::lower` specializations in the emitted LLVM IR and assembly.
 
 ```sh
-cargo rustc --release --locked --bin frontend-poc -- --emit=asm,llvm-ir
-find ../../target/release -name 'frontend_poc.ll' -o -name 'frontend_poc.s'
+cargo rustc --release --locked --bin compiler-frontends -- --emit=asm,llvm-ir
+find ../../target/release -name 'expressions.ll' -o -name 'expressions.s'
 ```
 
 ## Full OXC compiler comparison
@@ -449,7 +454,7 @@ mkdir -p "$base/tasks/sprout/examples"
 cp tasks/sprout/examples/bench_frontend.rs "$base/tasks/sprout/examples/"
 (cd "$base" && cargo build --release --locked -p oxc_sprout --example bench_frontend)
 cargo build --release --locked -p oxc_sprout --example bench_frontend
-python3 tasks/frontend-poc/compare.py "$base/target/release/examples/bench_frontend" target/release/examples/bench_frontend
+python3 tasks/frontends/compare.py "$base/target/release/examples/bench_frontend" target/release/examples/bench_frontend
 ```
 
 [compare.py](compare.py) keeps both executables warm, discards two warm-up pairs and alternates execution order. It checks file, rewrite and diagnostic counts for each pair. The per-pair percentage changes are summarized separately from the median times. Use the snapshot suite to check exact output and diagnostic equivalence.
@@ -492,7 +497,7 @@ I repeated the two largest changes with the same React Compiler binaries in nati
 These comparisons use the first-stage OXC borrowed-view build as the baseline, with identical release settings. Save a copy of each `bench_frontend` executable to compare two revisions. For repeat runs, `--runs` restarts both processes, alternating launch order. Each run also alternates measurement order and discards two warm-up pairs.
 
 ```sh
-python3 tasks/frontend-poc/compare.py /path/to/borrowed /path/to/shared --runs 10 --pairs 8
+python3 tasks/frontends/compare.py /path/to/borrowed /path/to/shared --runs 10 --pairs 8
 ```
 
 The first scope refactor was flat on fixtures but slower on the 200-component file (+2.56% compile, +2.44% lint over 20 pairs). Forcing inlining did not remove that difference. The final version checks the captured-symbol set before looking up the declaring scope. Ordinary local reads can now skip a duplicate lookup. Two 30-pair comparisons, reversing launch order, ranged from −1.01% to +0.67% on fixture compile and −2.73% to +0.01% on the generated file. A single process pair can overstate small effects.
@@ -551,7 +556,7 @@ The pinned OXC workspace used the same Criterion settings as the earlier rounds,
 The final build includes forward capture hoisting. I ran eight fresh process pairs, eight measured iterations per pair after warm-up. To reverse the initial launch order I passed the new executable first. The table reports medians in chronological build order and inverts the printed paired ratios to express changes relative to the scope baseline. Small differences between ratios of medians and paired changes are expected.
 
 ```sh
-python3 tasks/frontend-poc/compare.py /path/to/jsx-captures /path/to/scopes --runs 8 --pairs 8
+python3 tasks/frontends/compare.py /path/to/jsx-captures /path/to/scopes --runs 8 --pairs 8
 ```
 
 | Total time         | Scope baseline | JSX and captures | Paired change |
@@ -581,7 +586,7 @@ Each step used four fresh process pairs with six measured iterations each. Entri
 ### Final end-to-end OXC comparison including try/catch
 
 ```sh
-python3 tasks/frontend-poc/compare.py /path/to/jsx-captures /path/to/control-flow --runs 8 --pairs 8
+python3 tasks/frontends/compare.py /path/to/jsx-captures /path/to/control-flow --runs 8 --pairs 8
 ```
 
 The first 64-pair build with try/catch showed a callback slowdown (+1.90% compile and +2.24% lint). Fixtures measured +0.45% and +0.36%, rows −0.77% and −0.82%, and control flow −0.37% and −0.47%. I then changed OXC's block hoisting pass to iterate bindings directly, keep up to four candidates inline and defer name and declaration lookups. The following measurements include that optimization. A separate attempt to reduce allocation during capture merging slowed callbacks by 7.18% and 8.23%, and fixtures by 2.28% and 2.56%. I reverted the capture merging experiment.
@@ -648,8 +653,8 @@ Adding a workload to the release binary changed the relative timings of the earl
 Each comparison used eight fresh process pairs, two warm-up pairs per process and eight measured pairs per process. The table reports median elapsed time and the median of paired changes. The original harness compares against the JSX and captures build, and the expanded harness compares against the control-flow build. The middle half of the paired changes shows run-to-run variability.
 
 ```sh
-python3 tasks/frontend-poc/compare.py /path/to/jsx /path/to/current-original-harness --runs 8 --pairs 8
-python3 tasks/frontend-poc/compare.py /path/to/control-flow /path/to/current --runs 8 --pairs 8
+python3 tasks/frontends/compare.py /path/to/jsx /path/to/current-original-harness --runs 8 --pairs 8
+python3 tasks/frontends/compare.py /path/to/control-flow /path/to/current --runs 8 --pairs 8
 ```
 
 | Original harness, JSX baseline |  Baseline |   Current | Paired change |       Middle 50% |
@@ -856,7 +861,7 @@ Criterion flagged `App.tsx` at +1.72%. A repeat of that compiler case with the s
 After the full comparison, the harness gained a separate `--fbt` mode. Build both revisions with this version of the example and run the following command.
 
 ```sh
-python3 tasks/frontend-poc/compare.py "$base/target/release/examples/bench_frontend" target/release/examples/bench_frontend --fbt --pairs 16 --runs 8
+python3 tasks/frontends/compare.py "$base/target/release/examples/bench_frontend" target/release/examples/bench_frontend --fbt --pairs 16 --runs 8
 ```
 
 These 128 alternating pairs compare the same two compiler revisions. The 42 fixtures produced 33 rewrites, 11 compile diagnostics and 12 lint diagnostics in both builds. The generated file contains 200 functions with fbt text, a parameter and a nested plural. Both builds rewrote it without diagnostics.
@@ -882,7 +887,7 @@ the snapshot formatting and downstream checks.
 The debug and release runners agreed on all selected roots, diagnostics and
 bailouts, including the 7,872 additional expression checks. The comparison
 stops after SSA and type inference. Run it with
-`cargo run --locked -p frontend-poc --bin hir`.
+`cargo run --locked -p compiler-frontends --bin hir`.
 
 ### OXC end-to-end timings
 

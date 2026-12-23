@@ -1,9 +1,13 @@
 [package]
-name = "frontend-poc"
+name = "compiler-frontends"
 version = "0.0.0"
 edition.workspace = true
 publish = false
-default-run = "frontend-poc"
+default-run = "configured"
+
+[[bin]]
+name = "expressions"
+path = "src/main.rs"
 
 # Keep the microbenchmark's original lint settings, including explicit inlining.
 [lints.clippy]

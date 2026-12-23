@@ -1,5 +1,5 @@
 //! Compare native output through one printer, in the test harness only.
-use frontend_poc::bindings::check_bindings;
+use compiler_frontends::bindings::check_bindings;
 use oxc_allocator::Allocator;
 use oxc_codegen::Codegen;
 use oxc_parser::Source;
@@ -50,7 +50,7 @@ fn check_runtime(code: &str, checks: &str) {
 /// Exercise binding preservation independently of component inference and
 /// fixture pragmas. Only valid JS/JSX modules with actual rewrites contribute.
 fn corpus_bindings(dir: &Path) {
-    let paths = frontend_poc::corpus::javascript_files(dir);
+    let paths = compiler_frontends::corpus::javascript_files(dir);
     let mut modules = 0;
     let mut roots = 0;
     for path in &paths {

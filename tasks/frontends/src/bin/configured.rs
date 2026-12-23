@@ -1,8 +1,10 @@
 //! Compare configured native compilation, including suppression comments.
 #[path = "../../../../crates/oxc_react_compiler/tests/common/mod.rs"]
 mod common;
+use compiler_frontends::{
+    bindings::check_bindings, corpus::module_files, output::same_default_arrow,
+};
 use cow_utils::CowUtils;
-use frontend_poc::{bindings::check_bindings, corpus::module_files, output::same_default_arrow};
 use oxc_allocator::Allocator;
 use oxc_codegen::Codegen;
 use oxc_parser::Source;
@@ -116,7 +118,7 @@ fn compare_source(
     let code = normalize(&output, ty);
     assert_eq!(actual, expected, "{name}");
     if code != text && !same_default_arrow(&code, &text, ty) {
-        let fixed = frontend_poc::output::fixed_reference(&text, syntax);
+        let fixed = compiler_frontends::output::fixed_reference(&text, syntax);
         assert_eq!(code, normalize(&fixed, ty), "{name}");
     }
     Some(actual)
@@ -230,24 +232,10 @@ fn fixtures(map: &SourceMap, dir: &Path) {
     let mut count = 0;
     // The snapshot suite uses TSX even for .js. Check each parser's result
     // on the Flow fixtures too, so new failures and stale exceptions both fail.
-    let mut rejected = std::collections::BTreeMap::from([
-        ("error.todo-hir_fn_type_mismatch.js", false),
-        ("error.todo-hir_fn_type_mismatch_1.js", false),
-        ("error.todo-hir_fn_type_mismatch_2.js", false),
-        ("error.todo-hir_jsxtext_nbsp.js", false),
-        ("error.todo-hir_loc_diff_1.js", false),
-        ("error.todo-hir_silent_rust_fail.js", true),
-        ("error.todo-pattern2_type_to_object.js", false),
-        ("error.todo-pattern3_type_to_poly.js", false),
-        ("error.todo-round2_float_precision.js", false),
-        ("error.todo-round2_fn_type_component_to_other.js", false),
-        ("error.todo-round2_id_numbering.js", false),
-        ("error.todo-round2_identifier_diff.js", true),
-        ("error.todo-round2_severity_diff.js", false),
-    ]);
+    let mut rejected = compiler_frontends::corpus::parser_errors();
     let mut shared_errors = 0;
     let mut swc_errors = 0;
-    for path in [false, true].into_iter().flat_map(|ts| module_files(dir, ts)) {
+    for (name, path) in compiler_frontends::corpus::fixture_files(dir) {
         let source = fs::read_to_string(&path).unwrap();
         let source = source.cow_replace("\r\n", "\n");
         let source = source.cow_replace('\r', "\n");
@@ -258,10 +246,9 @@ fn fixtures(map: &SourceMap, dir: &Path) {
             } else {
                 let alloc = Allocator::default();
                 let parsed = Source::from_str(&source, ty, &alloc).parse();
-                let name = path.strip_prefix(dir).unwrap().to_str().unwrap();
                 let oxc_accepted = parsed.diagnostics.is_empty();
                 assert_eq!(
-                    rejected.remove(name),
+                    rejected.remove(name.as_str()),
                     Some(oxc_accepted),
                     "unexpected parse result for {name}"
                 );

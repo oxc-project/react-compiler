@@ -34,7 +34,7 @@ fn transform_source<'a>(
             diagnostics: report.diagnostics,
         };
         if result.changed {
-            frontend_poc::bindings::check_bindings(
+            compiler_frontends::bindings::check_bindings(
                 "transform",
                 &program,
                 unresolved,
