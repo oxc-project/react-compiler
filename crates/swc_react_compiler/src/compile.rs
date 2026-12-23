@@ -1,5 +1,6 @@
 //! Apply native output only after a root and all its outlined functions succeed.
 use super::scopes::SwcScopes;
+use super::{FunctionCompilationOutcome, FunctionCompilationOutcomeKind as Kind, LintResult};
 use react_compiler_core::react_compiler_hir::{
     HirFunction, ReactFunctionType, environment::Environment,
 };
@@ -134,7 +135,8 @@ pub fn compile_components(
     select: impl FnMut(u32) -> bool,
 ) -> Result<CompileReport, OxcDiagnostic> {
     compile_selected(
-        program,
+        Input::Transform(program),
+        None,
         base,
         source,
         unresolved_mark,
@@ -157,7 +159,8 @@ pub fn compile_all(
     top_level_mark: Mark,
 ) -> Result<CompileReport, OxcDiagnostic> {
     compile_selected(
-        program,
+        Input::Transform(program),
+        None,
         base,
         source,
         unresolved_mark,
@@ -181,7 +184,8 @@ pub fn compile(
     comments: Option<&SingleThreadedComments>,
 ) -> Result<CompileReport, OxcDiagnostic> {
     compile_selected(
-        program,
+        Input::Transform(program),
+        None,
         file.start_pos,
         &file.src,
         unresolved_mark,
@@ -193,9 +197,73 @@ pub fn compile(
     )
 }
 
+/// Append results for each selected original function, including bailouts and opt-outs.
+pub fn compile_with_outcomes(
+    program: &mut js::Program,
+    file: &swc_common::SourceFile,
+    unresolved_mark: Mark,
+    top_level_mark: Mark,
+    options: PluginOptions,
+    comments: Option<&SingleThreadedComments>,
+    outcomes: &mut Vec<FunctionCompilationOutcome>,
+) -> Result<CompileReport, OxcDiagnostic> {
+    let start = outcomes.len();
+    let result = compile_selected(
+        Input::Transform(program),
+        Some(outcomes),
+        file.start_pos,
+        &file.src,
+        unresolved_mark,
+        top_level_mark,
+        options,
+        comments,
+        Some(&file.name),
+        None::<fn(u32) -> bool>,
+    );
+    match &result {
+        Ok(report) if report.fatal => {
+            FunctionCompilationOutcome::abort_file(&mut outcomes[start..])
+        }
+        Err(_) => outcomes.truncate(start),
+        _ => {}
+    }
+    result
+}
+
+/// Validate a borrowed, resolved program without cloning or rewriting the AST.
+pub fn lint(
+    program: &js::Program,
+    file: &swc_common::SourceFile,
+    unresolved_mark: Mark,
+    top_level_mark: Mark,
+    mut options: PluginOptions,
+    comments: Option<&SingleThreadedComments>,
+) -> Result<LintResult, OxcDiagnostic> {
+    options.no_emit = true;
+    let report = compile_selected(
+        Input::Lint(program),
+        None,
+        file.start_pos,
+        &file.src,
+        unresolved_mark,
+        top_level_mark,
+        options,
+        comments,
+        Some(&file.name),
+        None::<fn(u32) -> bool>,
+    )?;
+    Ok(LintResult::new(report.diagnostics, report.fatal))
+}
+
+enum Input<'a> {
+    Transform(&'a mut js::Program),
+    Lint(&'a js::Program),
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compile_selected(
-    program: &mut js::Program,
+    input: Input<'_>,
+    mut outcomes: Option<&mut Vec<FunctionCompilationOutcome>>,
     base: BytePos,
     source: &str,
     unresolved_mark: Mark,
@@ -205,7 +273,11 @@ fn compile_selected(
     file: Option<&swc_common::FileName>,
     mut select: Option<impl FnMut(u32) -> bool>,
 ) -> Result<CompileReport, OxcDiagnostic> {
-    let (prefix, module_opt_out) = match &*program {
+    let program = match &input {
+        Input::Transform(program) => &**program,
+        Input::Lint(program) => *program,
+    };
+    let (prefix, module_opt_out) = match program {
         js::Program::Script(script) => directives(script.body.iter().map(directive), &options),
         js::Program::Module(module) => {
             if module
@@ -283,6 +355,7 @@ fn compile_selected(
         template: &template,
     };
     let file = File {
+        emit: matches!(input, Input::Transform(_)),
         base,
         source,
         top,
@@ -312,9 +385,15 @@ fn compile_selected(
             let opt_out = find_directive_disabling_memoization(
                 root.directives(),
                 context.options.custom_opt_out_directives.as_deref(),
-            )
-            .is_some();
-            let opted_out = module_opt_out || opt_out && !context.options.ignore_use_no_forget;
+            );
+            let directive = if module_opt_out {
+                Some("Module opt-out directive")
+            } else if context.options.ignore_use_no_forget {
+                None
+            } else {
+                opt_out
+            };
+            let opted_out = directive.is_some();
             let dynamic = context
                 .options
                 .dynamic_gating
@@ -365,7 +444,27 @@ fn compile_selected(
                     Target { function, private, helper_scope },
                 )
             };
-            match compile() {
+            let result = compile();
+            if let Some(outcomes) = &mut outcomes {
+                let (kind, reason, slots) = match &result {
+                    Ok(FunctionResult::Compiled(emission)) => {
+                        (Kind::Compiled, None, Some(emission.output.slots))
+                    }
+                    Ok(FunctionResult::Skipped(reason)) => (Kind::Skipped, Some(*reason), None),
+                    Ok(FunctionResult::Analyzed) => (Kind::Analyzed, None, None),
+                    Err(errors) => {
+                        (Kind::Bailout, errors.iter().next().map(|d| d.message.as_ref()), None)
+                    }
+                };
+                outcomes.push(FunctionCompilationOutcome::new(
+                    super::syntax::span(&root.span(), base.0),
+                    directive,
+                    kind,
+                    reason,
+                    slots,
+                ));
+            }
+            match result {
                 Ok(FunctionResult::Compiled(Emission { mut output, mut outlined, components }))
                     if !opted_out =>
                 {
@@ -432,7 +531,7 @@ fn compile_selected(
                 Ok(_) => context.report.skipped += 1,
                 Err(errors) => {
                     context.report.fatal =
-                        !opt_out && should_panic(&errors, context.options.panic_threshold);
+                        opt_out.is_none() && should_panic(&errors, context.options.panic_threshold);
                     react_compiler_core::diagnostics::log_error(
                         &errors,
                         Some(root.diagnostic_span(base.0)),
@@ -447,6 +546,7 @@ fn compile_selected(
         context.report.compiled = 0;
         context.report.memo_slots = 0;
     } else if context.report.compiled != 0 {
+        let Input::Transform(program) = input else { unreachable!("lint cannot produce edits") };
         if let Some(comments) = comments {
             rewritten.sort_unstable_by_key(|s| s.lo);
             super::comments::reattach(comments, &rewritten, &edits.functions);
@@ -475,6 +575,7 @@ fn compile_selected(
 }
 
 struct File<'a> {
+    emit: bool,
     base: BytePos,
     source: &'a str,
     top: SyntaxContext,
@@ -509,7 +610,7 @@ impl File<'_> {
         let Target { function, private, helper_scope } = target;
         env.set_uid_table(UidTable::default());
         env.memo_cache_name = Some(Ident::from_str_in(runtime, &env.allocator));
-        if env.output_mode == OutputMode::Lint {
+        if !self.emit || env.output_mode == OutputMode::Lint {
             return pipeline::run::<false, _>(
                 hir,
                 env,

@@ -62,6 +62,13 @@ include React 17/18/19 or a custom runtime, opt-out directives, suppression
 rules, panic thresholds, client, SSR and lint modes, and `no_emit`. Lint
 mode leaves the program untouched.
 
+Use `lint(&program, &file, unresolved, top, options, Some(&comments))` for
+read-only analysis. Each diagnostic includes its React Compiler category.
+`compile_with_outcomes` takes the arguments to `compile` plus a mutable vector.
+It appends the source span, decision, reason and memo slot count for each
+selected function. An aborted file reports discarded edits as skipped.
+Both entry points use the same result types as the OXC frontend.
+
 ### Gates and development options
 
 - Set `gating` to the module and export of a zero-argument feature gate.

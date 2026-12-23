@@ -1170,16 +1170,13 @@ fn process_fn<'a, const EMIT: bool>(
         if let Some(outcomes) = &mut outcomes
             && let (Some(start), Some(end)) = (source.fn_start, source.fn_end)
         {
-            let (kind, reason, memo_slots) = explicit_opt_out
-                .map_or((kind, reason, memo_slots), |directive| {
-                    (FunctionCompilationOutcomeKind::OptedOut, Some(directive), None)
-                });
-            outcomes.push(FunctionCompilationOutcome {
-                span: Span::new(start, end),
+            outcomes.push(FunctionCompilationOutcome::new(
+                Span::new(start, end),
+                explicit_opt_out,
                 kind,
-                reason: reason.map(str::to_owned),
+                reason,
                 memo_slots,
-            });
+            ));
         }
     };
 

@@ -14,13 +14,20 @@ mod statements;
 mod syntax;
 mod typescript;
 
-pub use compile::{CompileReport, compile, compile_all, compile_components};
+pub use compile::{
+    CompileReport, compile, compile_all, compile_components, compile_with_outcomes, lint,
+};
 use options::CompilationMode;
 use react_compiler_core::react_compiler_hir::{
     ReactFunctionType,
     environment::{CompiledEnvironmentTemplate, OutputMode},
 };
-pub use react_compiler_core::{EnvironmentConfig, options};
+pub use react_compiler_core::{
+    EnvironmentConfig,
+    diagnostics::{ErrorCategory, LintDiagnostic, LintResult},
+    options,
+    pipeline::{FunctionCompilationOutcome, FunctionCompilationOutcomeKind},
+};
 
 use oxc_allocator::Allocator;
 use oxc_diagnostics::OxcDiagnostic;

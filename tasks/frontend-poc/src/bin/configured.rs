@@ -22,6 +22,15 @@ struct Stats {
     slots: u32,
     fatal: bool,
     messages: Vec<String>,
+    outcomes: Vec<oxc_react_compiler::FunctionCompilationOutcome>,
+    lint: (bool, Vec<String>),
+}
+
+fn lint_stats(lint: oxc_react_compiler::LintResult) -> (bool, Vec<String>) {
+    (
+        lint.fatal,
+        lint.diagnostics.iter().map(|d| format!("{:?} {:?}", d.category, d.diagnostic)).collect(),
+    )
 }
 
 fn normalize(code: &str, ty: SourceType) -> String {
@@ -42,7 +51,9 @@ fn oxc(source: &str, ty: SourceType, options: PluginOptions) -> (Stats, String) 
     let sem = SemanticBuilder::new().with_build_nodes(true).build(&program);
     assert!(sem.diagnostics.is_empty(), "{source}\n{:?}", sem.diagnostics);
     let mut outcomes = Vec::new();
-    let result = compile_with_outcomes(&program, &sem.semantic, &alloc, options, &mut outcomes);
+    let result =
+        compile_with_outcomes(&program, &sem.semantic, &alloc, options.clone(), &mut outcomes);
+    let lint = lint_stats(oxc_react_compiler::lint(&program, &sem.semantic, &alloc, options));
     drop(sem);
     let mut stats = Stats::default();
     let diagnostics = match result {
@@ -50,7 +61,7 @@ fn oxc(source: &str, ty: SourceType, options: PluginOptions) -> (Stats, String) 
             if let Some(out) = output {
                 out.transform(&mut program);
             }
-            for outcome in outcomes {
+            for outcome in &outcomes {
                 if outcome.kind == FunctionCompilationOutcomeKind::Compiled {
                     stats.roots += 1;
                     stats.slots += outcome.memo_slots.unwrap();
@@ -63,6 +74,8 @@ fn oxc(source: &str, ty: SourceType, options: PluginOptions) -> (Stats, String) 
             diagnostics
         }
     };
+    stats.outcomes = outcomes;
+    stats.lint = lint;
     stats.messages = diagnostics.iter().map(|d| format!("{d:?}")).collect();
     program.comments.clear();
     (stats, normalize(&Codegen::new().build(&program).code, ty))
@@ -136,10 +149,31 @@ fn swc(
     let unresolved = Mark::new();
     let top = Mark::new();
     let mut program = program.apply(resolver(unresolved, top, ts));
-    let report =
-        swc_react_compiler::compile(&mut program, &file, unresolved, top, options, Some(&comments))
-            .unwrap();
+    let lint = lint_stats(
+        swc_react_compiler::lint(
+            &program,
+            &file,
+            unresolved,
+            top,
+            options.clone(),
+            Some(&comments),
+        )
+        .unwrap(),
+    );
+    let mut outcomes = Vec::new();
+    let report = swc_react_compiler::compile_with_outcomes(
+        &mut program,
+        &file,
+        unresolved,
+        top,
+        options,
+        Some(&comments),
+        &mut outcomes,
+    )
+    .unwrap();
     let actual = Stats {
+        outcomes,
+        lint,
         roots: report.compiled,
         slots: report.memo_slots,
         fatal: report.fatal,
@@ -366,9 +400,29 @@ fn comments_and_maps() {
         eslint_suppression_rules: Some(vec!["my/check".into()]),
         ..Default::default()
     };
-    let report =
-        swc_react_compiler::compile(&mut program, &file, unresolved, top, options, Some(&comments))
-            .unwrap();
+    let lint = lint_stats(
+        swc_react_compiler::lint(
+            &program,
+            &file,
+            unresolved,
+            top,
+            options.clone(),
+            Some(&comments),
+        )
+        .unwrap(),
+    );
+    let mut outcomes = Vec::new();
+    let report = swc_react_compiler::compile_with_outcomes(
+        &mut program,
+        &file,
+        unresolved,
+        top,
+        options,
+        Some(&comments),
+        &mut outcomes,
+    )
+    .unwrap();
+    assert_eq!(lint.1.len(), 1);
     assert_eq!(report.compiled, 3);
     assert_eq!(report.diagnostics.len(), 1);
     let program = program.apply(fixer(Some(&comments)));

@@ -2687,6 +2687,21 @@ pub struct LintDiagnostic {
     pub diagnostic: OxcDiagnostic,
 }
 
+pub struct LintResult {
+    /// Errors and warnings produced by the compile, paired with their
+    /// [`ErrorCategory`] for routing to category-specific lint rules.
+    pub diagnostics: Vec<LintDiagnostic>,
+    /// Whether compilation was aborted according to `panic_threshold`.
+    pub fatal: bool,
+}
+
+impl LintResult {
+    pub fn new(diagnostics: Diagnostics, fatal: bool) -> Self {
+        let diagnostics = diagnostics.into_vec().into_iter().map(categorize).collect();
+        Self { diagnostics, fatal }
+    }
+}
+
 /// Push a failed compilation attempt's diagnostics onto the accumulator.
 pub fn log_error(err: &Diagnostics, fn_span: Option<Span>, diagnostics: &mut Diagnostics) {
     // Detect simulated unknown exception (throwUnknownException__testonly). In TS,

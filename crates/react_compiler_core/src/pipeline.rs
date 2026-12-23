@@ -7,6 +7,7 @@
 //!
 //! Analogous to TS `Pipeline.ts` (`compileFn` → `run` → `runWithEnvironment`).
 use oxc_diagnostics::Diagnostics;
+use oxc_span::Span;
 
 use crate::diagnostics;
 use crate::react_compiler_hir::environment::{Environment, OutputMode};
@@ -427,4 +428,48 @@ fn finish_lint_fn<'a, T>(env: &mut Environment<'a>) -> Result<FunctionResult<T>,
         return Err(env.take_errors());
     }
     Ok(env.skip_compilation_reason.map_or(FunctionResult::Analyzed, FunctionResult::Skipped))
+}
+
+/// The outcome of a React Compiler candidate in the original source.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FunctionCompilationOutcome {
+    pub span: Span,
+    pub kind: FunctionCompilationOutcomeKind,
+    pub reason: Option<String>,
+    pub memo_slots: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FunctionCompilationOutcomeKind {
+    Compiled,
+    Bailout,
+    Skipped,
+    OptedOut,
+    Analyzed,
+}
+
+impl FunctionCompilationOutcome {
+    pub fn new(
+        span: Span,
+        directive: Option<&str>,
+        kind: FunctionCompilationOutcomeKind,
+        reason: Option<&str>,
+        memo_slots: Option<u32>,
+    ) -> Self {
+        let (kind, reason, memo_slots) = directive.map_or((kind, reason, memo_slots), |d| {
+            (FunctionCompilationOutcomeKind::OptedOut, Some(d), None)
+        });
+        Self { span, kind, reason: reason.map(str::to_owned), memo_slots }
+    }
+
+    /// Discard successful edits when a later diagnostic aborts the file.
+    pub fn abort_file(outcomes: &mut [Self]) {
+        for outcome in outcomes {
+            if outcome.kind == FunctionCompilationOutcomeKind::Compiled {
+                outcome.kind = FunctionCompilationOutcomeKind::Skipped;
+                outcome.reason = Some("File compilation aborted".to_owned());
+                outcome.memo_slots = None;
+            }
+        }
+    }
 }

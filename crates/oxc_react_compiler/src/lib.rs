@@ -39,13 +39,7 @@ use oxc_ast::ast::Program;
 use oxc_diagnostics::Diagnostics;
 use oxc_semantic::Semantic;
 
-pub struct LintResult {
-    /// Errors and warnings produced by the compile, paired with their
-    /// [`ErrorCategory`] for routing to category-specific lint rules.
-    pub diagnostics: Vec<LintDiagnostic>,
-    /// Whether compilation was aborted according to `panic_threshold`.
-    pub fatal: bool,
-}
+pub use diagnostics::LintResult;
 
 /// Run the React Compiler on a pre-parsed program.
 ///
@@ -91,13 +85,7 @@ pub fn compile_with_outcomes<'a>(
     let start = outcomes.len();
     let result = run_compiler::<true>(program, semantic, allocator, options, Some(outcomes));
     if matches!(result, CompileResult::Fatal { .. }) {
-        for outcome in &mut outcomes[start..] {
-            if outcome.kind == FunctionCompilationOutcomeKind::Compiled {
-                outcome.kind = FunctionCompilationOutcomeKind::Skipped;
-                outcome.reason = Some("File compilation aborted".to_owned());
-                outcome.memo_slots = None;
-            }
-        }
+        FunctionCompilationOutcome::abort_file(&mut outcomes[start..]);
     }
     result
 }
@@ -148,8 +136,7 @@ pub fn lint<'a>(
             CompileResult::Success { diagnostics, .. } => (diagnostics, false),
             CompileResult::Fatal { diagnostics } => (diagnostics, true),
         };
-    let diagnostics = diagnostics.into_vec().into_iter().map(diagnostics::categorize).collect();
-    LintResult { diagnostics, fatal }
+    LintResult::new(diagnostics, fatal)
 }
 
 /// Entry point for differential HIR checks.
