@@ -1,0 +1,11 @@
+---
+source: crates/oxc_react_compiler/tests/snapshot.rs
+input_file: crates/oxc_react_compiler/fixtures/ssr/ssr-inline-state-setter-only-in-removed-props.js
+---
+// @outputMode:"ssr"
+import { useState } from "react";
+function Component() {
+	const node = null;
+	const count = 0;
+	return <div data-measured={node !== null}><button>{count}</button></div>;
+}

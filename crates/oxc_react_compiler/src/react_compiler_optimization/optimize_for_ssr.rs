@@ -28,6 +28,7 @@ use crate::react_compiler_hir::{
     Pattern, Place, PlaceOrSpread, PrimitiveValue, is_array_type, is_plain_object_type,
     is_primitive_type, is_set_state_type, is_start_transition_type,
 };
+use crate::react_compiler_optimization::dead_code_elimination::referenced_identifiers;
 use oxc_span::Span;
 
 /// Optimizes a function for SSR by inlining state hooks, removing effects,
@@ -47,17 +48,32 @@ pub fn optimize_for_ssr<'a>(func: &mut HirFunction<'a>, env: &Environment<'a>) {
     // prevents inlining (we delete from inlined_state if we see the identifier used
     // as an operand elsewhere).
     let mut inlined_state: FxHashMap<IdentifierId, InlinedStateReplacement> = FxHashMap::default();
+    // The other places bound by the destructuring of each inlined state (the setter, or a
+    // rest element that holds it). Inlining drops these bindings.
+    let mut dropped_bindings: Vec<(IdentifierId, Place)> = Vec::new();
 
     for (_block_id, block) in &func.body.blocks {
         for &instr_id in &block.instructions {
             let instr = &func.instructions[instr_id.index()];
             match &instr.value {
                 InstructionValue::Destructure { value, lvalue, .. } => {
-                    if inlined_state.contains_key(&env.identifiers[value.identifier].id)
+                    let value_id = env.identifiers[value.identifier].id;
+                    if inlined_state.contains_key(&value_id)
                         && let Pattern::Array(arr) = &lvalue.pattern
                         && !arr.items.is_empty()
                         && let ArrayPatternElement::Place(_) = &arr.items[0]
                     {
+                        for item in &arr.items[1..] {
+                            match item {
+                                ArrayPatternElement::Place(place) => {
+                                    dropped_bindings.push((value_id, *place));
+                                }
+                                ArrayPatternElement::Spread(spread) => {
+                                    dropped_bindings.push((value_id, spread.place));
+                                }
+                                ArrayPatternElement::Hole => {}
+                            }
+                        }
                         // Allow destructuring of inlined states
                         continue;
                     }
@@ -143,14 +159,12 @@ pub fn optimize_for_ssr<'a>(func: &mut HirFunction<'a>, env: &Environment<'a>) {
         }
     }
 
-    // Phase 2: Apply transformations
+    // Phase 2: Apply the transformations that do not depend on state inlining
     //
     // - Replace FunctionExpression with Primitive(undefined) if it calls setState/startTransition
     // - Remove known event handler props and ref props from builtin JSX tags
-    // - Replace Destructure of inlined state with StoreLocal
     // - Replace useEffectEvent(fn) with LoadLocal(fn)
     // - Replace useEffect/useLayoutEffect/useInsertionEffect with Primitive(undefined)
-    // - Replace useState/useReducer with their inlined replacement
     for (_block_id, block) in &mut func.body.blocks {
         for &instr_id in &block.instructions {
             let instr = &mut func.instructions[instr_id.index()];
@@ -174,25 +188,6 @@ pub fn optimize_for_ssr<'a>(func: &mut HirFunction<'a>, env: &Environment<'a>) {
                                     !is_known_event_handler(name) && name != "ref"
                                 }
                             });
-                        }
-                    }
-                }
-                InstructionValue::Destructure { value, lvalue, span } => {
-                    let value_id = env.identifiers[value.identifier].id;
-                    if inlined_state.contains_key(&value_id) {
-                        // Invariant: destructuring pattern must be ArrayPattern with at least one Identifier item
-                        if let Pattern::Array(arr) = &lvalue.pattern
-                            && !arr.items.is_empty()
-                            && let ArrayPatternElement::Place(first_place) = &arr.items[0]
-                        {
-                            let span = *span;
-                            let kind = lvalue.kind;
-                            let store = InstructionValue::StoreLocal {
-                                lvalue: LValue { place: *first_place, kind },
-                                value: *value,
-                                span,
-                            };
-                            instr.value = store;
                         }
                     }
                 }
@@ -220,29 +215,87 @@ pub fn optimize_for_ssr<'a>(func: &mut HirFunction<'a>, env: &Environment<'a>) {
                                 span,
                             };
                         }
-                        Some(HookKind::UseReducer | HookKind::UseState) => {
-                            let lvalue_id = env.identifiers[instr.lvalue.identifier].id;
-                            if let Some(replacement) = inlined_state.get(&lvalue_id) {
-                                instr.value = match replacement {
-                                    InlinedStateReplacement::LoadLocal { place, span } => {
-                                        InstructionValue::LoadLocal { place: *place, span: *span }
-                                    }
-                                    InlinedStateReplacement::CallExpression {
-                                        callee,
-                                        arg,
-                                        span,
-                                    } => InstructionValue::CallExpression {
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Phase 3: Keep the hook for any state whose setter (or a rest element holding it)
+    // is still read.
+    //
+    // Unlike the TS implementation, which inlines the state whenever the hook return is
+    // only destructured, check what is left after removing event handlers and builtin
+    // event handler/ref props. Inlining removes the setter binding, so a setter that is
+    // still passed to a component, put in context, returned from a hook or called during
+    // render would become an undefined reference. Use dead code elimination's mark phase
+    // so that reads that are only kept alive by removed code do not count.
+    if !dropped_bindings.is_empty() {
+        let candidates: Vec<IdentifierId> =
+            dropped_bindings.iter().map(|(_, place)| place.identifier).collect();
+        let still_read = referenced_identifiers(func, env, &candidates);
+        for (state_id, place) in &dropped_bindings {
+            if still_read.contains(&place.identifier) {
+                inlined_state.remove(state_id);
+            }
+        }
+    }
+    if inlined_state.is_empty() {
+        return;
+    }
+
+    // Phase 4: Inline state
+    //
+    // - Replace Destructure of inlined state with StoreLocal
+    // - Replace useState/useReducer with their inlined replacement
+    for (_block_id, block) in &mut func.body.blocks {
+        for &instr_id in &block.instructions {
+            let instr = &mut func.instructions[instr_id.index()];
+            match &instr.value {
+                InstructionValue::Destructure { value, lvalue, span } => {
+                    let value_id = env.identifiers[value.identifier].id;
+                    if inlined_state.contains_key(&value_id) {
+                        // Invariant: destructuring pattern must be ArrayPattern with at least one Identifier item
+                        if let Pattern::Array(arr) = &lvalue.pattern
+                            && !arr.items.is_empty()
+                            && let ArrayPatternElement::Place(first_place) = &arr.items[0]
+                        {
+                            let span = *span;
+                            let kind = lvalue.kind;
+                            let store = InstructionValue::StoreLocal {
+                                lvalue: LValue { place: *first_place, kind },
+                                value: *value,
+                                span,
+                            };
+                            instr.value = store;
+                        }
+                    }
+                }
+                InstructionValue::MethodCall { property, .. }
+                | InstructionValue::CallExpression { callee: property, .. } => {
+                    if let Some(HookKind::UseReducer | HookKind::UseState) =
+                        get_hook_kind(env, property.identifier)
+                    {
+                        let lvalue_id = env.identifiers[instr.lvalue.identifier].id;
+                        if let Some(replacement) = inlined_state.get(&lvalue_id) {
+                            instr.value = match replacement {
+                                InlinedStateReplacement::LoadLocal { place, span } => {
+                                    InstructionValue::LoadLocal { place: *place, span: *span }
+                                }
+                                InlinedStateReplacement::CallExpression { callee, arg, span } => {
+                                    InstructionValue::CallExpression {
                                         callee: *callee,
                                         args: ArenaVec::from_array_in(
                                             [PlaceOrSpread::Place(*arg)],
                                             &env.allocator,
                                         ),
                                         span: *span,
-                                    },
-                                };
-                            }
+                                    }
+                                }
+                            };
                         }
-                        _ => {}
                     }
                 }
                 _ => {}

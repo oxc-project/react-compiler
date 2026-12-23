@@ -247,6 +247,24 @@ pub(crate) fn find_semantic_only_caught_instructions(
     Some(semantic_only)
 }
 
+/// Returns the identifiers among `candidates` that dead code elimination would keep a
+/// read of, without removing anything. A named identifier counts as read when any
+/// version of it is.
+///
+/// `OptimizeForSSR` uses this to check whether a binding it would remove is still read.
+pub(crate) fn referenced_identifiers(
+    func: &HirFunction,
+    env: &Environment,
+    candidates: &[IdentifierId],
+) -> FxHashSet<IdentifierId> {
+    let state = find_referenced_identifiers(func, env, true);
+    candidates
+        .iter()
+        .copied()
+        .filter(|&id| is_id_or_name_used(&state, &env.identifiers, id))
+        .collect()
+}
+
 /// Rewrite a retained instruction (destructuring cleanup, StoreLocal -> DeclareLocal).
 fn rewrite_instruction<'a>(
     func: &mut HirFunction<'a>,

@@ -717,6 +717,10 @@ export const runtimeExclusions = new Map([
     "ssr/ssr-infer-event-handlers-from-startTransition.js",
     "Analysis-only fixture references undefined helpers: log, CustomInput",
   ],
+  [
+    "ssr/ssr-inline-state-setter-only-in-removed-props.js",
+    "Sprout renders on the client, which calls the ref callback that SSR output removes",
+  ],
   ["ssr/ssr-use-reducer-initializer.js", "Analysis-only fixture references undefined helpers: log"],
   ["ssr/ssr-use-reducer.js", "Analysis-only fixture references undefined helpers: log"],
   ["store-via-call.js", "foo recursively calls itself without a base case"],

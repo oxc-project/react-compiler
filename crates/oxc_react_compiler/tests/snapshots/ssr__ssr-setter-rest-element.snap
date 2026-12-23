@@ -1,0 +1,18 @@
+---
+source: crates/oxc_react_compiler/tests/snapshot.rs
+input_file: crates/oxc_react_compiler/fixtures/ssr/ssr-setter-rest-element.js
+---
+// @outputMode:"ssr"
+import { useState } from "react";
+function Toggle(t0) {
+	const { open, onChange } = t0;
+	return <div>{String(open)} {typeof onChange}</div>;
+}
+function Component() {
+	const [open, ...rest] = useState(false);
+	return <Toggle open={open} onChange={rest[0]} />;
+}
+export const FIXTURE_ENTRYPOINT = {
+	fn: Component,
+	params: [{}]
+};
