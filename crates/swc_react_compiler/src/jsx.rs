@@ -92,7 +92,17 @@ impl<'a> Jsx<'a> for Node<'a> {
                 Some(Value::Str(s)) => {
                     let loc = span(s, b);
                     // The common lowerer decodes entities. Use the raw string once.
-                    Child::String(source[loc.start as usize + 1..loc.end as usize - 1].into(), loc)
+                    if loc.size() < 2 {
+                        let Some(text) = s.value.as_str() else {
+                            return Attribute::Invalid;
+                        };
+                        Child::String(text.into(), loc)
+                    } else {
+                        Child::String(
+                            source[loc.start as usize + 1..loc.end as usize - 1].into(),
+                            loc,
+                        )
+                    }
                 }
                 Some(Value::JSXExprContainer(c)) => container(c, b),
                 Some(Value::JSXElement(e)) => Child::Node(Self::Element(e, b, source)),

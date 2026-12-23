@@ -108,7 +108,7 @@ struct Settings<'a> {
     mode: Option<CompilationMode>,
     dynamic: Option<options::DynamicGatingConfig>,
     output: OutputMode,
-    template: CompiledEnvironmentTemplate<'a>,
+    template: &'a CompiledEnvironmentTemplate<'a>,
 }
 
 struct ModuleRoots<'a, F, S> {
@@ -173,7 +173,7 @@ impl<
         };
         let (scopes, base) = (&mut self.scopes, self.base);
         let allocator = Allocator::default();
-        let mut ctx = Context::from_template(&allocator, &self.settings.template);
+        let mut ctx = Context::from_template(&allocator, self.settings.template);
         ctx.env.fn_type = kind;
         ctx.env.output_mode = self.settings.output;
         let hir = (|| {
@@ -309,7 +309,7 @@ pub fn lower_program(
             mode: None,
             dynamic: None,
             output: OutputMode::Client,
-            template: CompiledEnvironmentTemplate::for_file(Default::default(), &allocator, false),
+            template: &CompiledEnvironmentTemplate::for_file(Default::default(), &allocator, false),
         },
         |_| true,
         |offset, _, _, ctx, hir| visit(offset, ctx, hir),

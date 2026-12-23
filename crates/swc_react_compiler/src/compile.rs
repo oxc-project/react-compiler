@@ -1,4 +1,9 @@
 //! Apply native output only after a root and all its outlined functions succeed.
+use super::scopes::SwcScopes;
+use react_compiler_core::react_compiler_hir::{
+    HirFunction, ReactFunctionType, environment::Environment,
+};
+
 use super::codegen::{self, Output};
 use super::{Settings, comments::Suppressions};
 use oxc_diagnostics::{Diagnostics, OxcDiagnostic};
@@ -242,6 +247,11 @@ fn compile_selected(
     let suppressions = Suppressions::collect(comments, base, source.len(), &options);
     let explicit = select.is_some();
     let allocator = oxc_allocator::Allocator::default();
+    let template = CompiledEnvironmentTemplate::for_file(
+        std::mem::take(&mut options.environment),
+        &allocator,
+        false,
+    );
     let settings = Settings {
         dynamic: options.dynamic_gating.clone(),
         mode: (!explicit).then_some(options.compilation_mode),
@@ -250,16 +260,23 @@ fn compile_selected(
             CompilerOutputMode::Client => OutputMode::Client,
             CompilerOutputMode::Ssr => OutputMode::Ssr,
         },
-        template: CompiledEnvironmentTemplate::for_file(
-            std::mem::take(&mut options.environment),
-            &allocator,
-            false,
-        ),
+        template: &template,
+    };
+    let file = File {
+        base,
+        source,
+        top,
+        unresolved,
+        features: &features,
+        runtime: &runtime,
+        template: &template,
+        output_mode: settings.output,
     };
     let mut context = Context { options, ..Default::default() };
     let mut edits = Replacements { unresolved, ..Default::default() };
     let mut gates = super::gating::Gates::default();
     let mut helpers = Vec::new();
+    let mut outlined_cache = false;
     let mut rewritten = Vec::new();
     super::lower_selected(
         program,
@@ -319,68 +336,41 @@ fn compile_selected(
                 if explicit && opted_out {
                     return Ok(FunctionResult::Skipped("opt-out directive"));
                 }
-                ctx.env.set_uid_table(UidTable::default());
-                ctx.env.memo_cache_name = Some(Ident::from_str_in(&runtime, &ctx.env.allocator));
-                if ctx.env.output_mode == OutputMode::Lint {
-                    return pipeline::run::<false, _>(
-                        hir,
-                        &mut ctx.env,
-                        &names,
-                        &mut context,
-                        |_, _, _, _, _| unreachable!(),
-                    );
-                }
-                pipeline::run::<true, _>(
+                file.run(
                     hir,
                     &mut ctx.env,
+                    scopes,
                     &names,
                     &mut context,
-                    |func, env, identifiers, fbt, opts| {
-                        let entries = env.take_outlined_functions();
-                        for entry in &entries {
-                            if let Some(name) = entry.func.id {
-                                scopes.external.insert(name.as_str().into(), helper_scope);
-                            }
-                        }
-                        let bindings = codegen::Bindings {
-                            base,
-                            features: &features,
-                            types: &scopes.types,
-                            source,
-                            top,
-                            unresolved,
-                            helper_scope,
-                            external: &scopes.external,
-                            names: &names,
-                            fbt: &fbt,
-                            options: opts,
-                            locals: vec![
-                                std::cell::Cell::new(SyntaxContext::empty());
-                                env.identifiers.len()
-                            ],
-                        };
-                        let mut output = codegen::generate(
-                            func,
-                            env,
-                            identifiers,
-                            Some(&runtime),
-                            &bindings,
-                            function,
-                            private,
-                        )?;
-                        let mut outlined = Vec::with_capacity(entries.len());
-                        for entry in entries {
-                            bindings.outlined(&entry.func, env, &mut outlined)?;
-                        }
-                        outlined.append(&mut output.factories);
-                        Ok((output, outlined))
-                    },
+                    Target { function, private, helper_scope },
                 )
             };
             match compile() {
-                Ok(FunctionResult::Compiled((mut output, outlined))) if !opted_out => {
+                Ok(FunctionResult::Compiled(Emission { mut output, mut outlined, components }))
+                    if !opted_out =>
+                {
                     for helper in &outlined {
                         names.0.insert(helper.ident.sym.clone());
+                    }
+                    if !components.is_empty() {
+                        match file.recompile(
+                            &mut outlined,
+                            components,
+                            scopes,
+                            &mut names,
+                            &mut context,
+                        ) {
+                            Ok(cache) => outlined_cache |= cache,
+                            Err(errors) => {
+                                react_compiler_core::diagnostics::log_error(
+                                    &errors,
+                                    None,
+                                    &mut context.report.diagnostics,
+                                );
+                                context.report.fatal = true;
+                                return;
+                            }
+                        }
                     }
                     if !outlined.is_empty() {
                         let stmts = outlined.into_iter().map(|f| js::Stmt::Decl(js::Decl::Fn(f)));
@@ -453,12 +443,193 @@ fn compile_selected(
             module,
             prefix,
             top,
-            (context.report.memo_slots > 0)
+            (outlined_cache || context.report.memo_slots > 0)
                 .then(|| (context.options.target.runtime_module(), runtime.as_str())),
         );
         module.body.extend(helpers);
     }
     Ok(context.report)
+}
+
+struct File<'a> {
+    base: BytePos,
+    source: &'a str,
+    top: SyntaxContext,
+    unresolved: SyntaxContext,
+    features: &'a super::imports::Runtime,
+    runtime: &'a str,
+    template: &'a CompiledEnvironmentTemplate<'a>,
+    output_mode: OutputMode,
+}
+struct Target {
+    function: SyntaxContext,
+    private: Option<SyntaxContext>,
+    helper_scope: SyntaxContext,
+}
+struct Emission {
+    output: Output,
+    outlined: Vec<js::FnDecl>,
+    components: Vec<(usize, ReactFunctionType)>,
+}
+
+impl File<'_> {
+    fn run<'a>(
+        &self,
+        hir: HirFunction<'a>,
+        env: &mut Environment<'a>,
+        scopes: &mut SwcScopes<'_>,
+        names: &Names,
+        context: &mut Context,
+        target: Target,
+    ) -> Result<FunctionResult<Emission>, Diagnostics> {
+        let File { base, source, top, unresolved, features, runtime, .. } = *self;
+        let Target { function, private, helper_scope } = target;
+        env.set_uid_table(UidTable::default());
+        env.memo_cache_name = Some(Ident::from_str_in(runtime, &env.allocator));
+        if env.output_mode == OutputMode::Lint {
+            return pipeline::run::<false, _>(
+                hir,
+                env,
+                names,
+                context,
+                |_, _, _, _, _| unreachable!(),
+            );
+        }
+        pipeline::run::<true, _>(hir, env, names, context, |func, env, identifiers, fbt, opts| {
+            let entries = env.take_outlined_functions();
+            for entry in &entries {
+                if let Some(name) = entry.func.id {
+                    scopes.external.insert(name.as_str().into(), helper_scope);
+                }
+            }
+            let bindings = codegen::Bindings {
+                base,
+                features,
+                types: &scopes.types,
+                source,
+                top,
+                unresolved,
+                helper_scope,
+                external: &scopes.external,
+                names,
+                fbt: &fbt,
+                options: opts,
+                locals: vec![std::cell::Cell::new(SyntaxContext::empty()); env.identifiers.len()],
+            };
+            let mut output = codegen::generate(
+                func,
+                env,
+                identifiers,
+                Some(runtime),
+                &bindings,
+                function,
+                private,
+            )?;
+            let mut outlined = Vec::with_capacity(entries.len());
+            let mut components = Vec::new();
+            for entry in entries {
+                if let Some(kind) = entry.fn_type {
+                    components.push((outlined.len(), kind));
+                }
+                bindings.outlined(&entry.func, env, &mut outlined)?;
+            }
+            outlined.append(&mut output.factories);
+            Ok(Emission { output, outlined, components })
+        })
+    }
+
+    // Match OXC's compile_outlined_functions. Re-lower only extracted JSX
+    // components. Their SWC bindings are already resolved, so no extra
+    // resolver or parser pass is needed. Visit children using a worklist.
+    fn recompile(
+        &self,
+        helpers: &mut Vec<js::FnDecl>,
+        components: Vec<(usize, ReactFunctionType)>,
+        scopes: &mut SwcScopes<'_>,
+        names: &mut Names,
+        context: &mut Context,
+    ) -> Result<bool, Diagnostics> {
+        use super::functions::{self, Root};
+        let mut queue = std::collections::VecDeque::from(components);
+        let mut children = FxHashMap::default();
+        let roots = 0..helpers.len();
+        let mut cache = false;
+        while let Some((index, kind)) = queue.pop_front() {
+            let helper = &mut helpers[index];
+            let result = {
+                let allocator = oxc_allocator::Allocator::default();
+                let mut ctx = react_compiler_core::frontend::Context::from_template(
+                    &allocator,
+                    self.template,
+                );
+                ctx.env.fn_type = kind;
+                ctx.env.output_mode = self.output_mode;
+                let mut local = SwcScopes::new(self.source);
+                local.external = std::mem::take(&mut scopes.external);
+                let target = Target {
+                    function: helper.function.ctxt,
+                    private: None,
+                    helper_scope: helper.ident.ctxt,
+                };
+                let result = (|| {
+                    local
+                        .index_captures(
+                            Root::Declaration(&helper.function, Some(&helper.ident)),
+                            self.base.0,
+                            &mut ctx,
+                        )
+                        .map_err(OxcDiagnostic::error)?;
+                    let function = functions::regular(
+                        &local,
+                        &helper.function,
+                        Some(&helper.ident),
+                        self.base.0,
+                    )?;
+                    let hir = ctx.lower(&local, function)?;
+                    self.run(hir, &mut ctx.env, &mut local, names, context, target)
+                })();
+                scopes.external = local.external;
+                result
+            };
+            match result {
+                Ok(FunctionResult::Compiled(Emission { output, outlined, components })) => {
+                    cache |= output.slots != 0;
+                    helper.function.params = output.params.into_iter().map(Into::into).collect();
+                    helper.function.body = Some(output.body);
+                    if !outlined.is_empty() {
+                        let first = helpers.len();
+                        for nested in &outlined {
+                            names.0.insert(nested.ident.sym.clone());
+                            scopes.external.insert(nested.ident.sym.clone(), nested.ident.ctxt);
+                        }
+                        helpers.extend(outlined);
+                        children.insert(index, first..helpers.len());
+                        queue.extend(components.into_iter().map(|(i, k)| (first + i, k)));
+                    }
+                }
+                Err(errors) if should_panic(&errors, context.options.panic_threshold) => {
+                    return Err(errors);
+                }
+                Err(errors) => react_compiler_core::diagnostics::log_error(
+                    &errors,
+                    None,
+                    &mut context.report.diagnostics,
+                ),
+                Ok(_) => {}
+            }
+        }
+        if !children.is_empty() {
+            let mut nodes: Vec<_> = helpers.drain(..).map(Some).collect();
+            let mut stack = roots.rev().collect::<Vec<_>>();
+            while let Some(i) = stack.pop() {
+                helpers.push(nodes[i].take().unwrap());
+                if let Some(range) = children.remove(&i) {
+                    stack.extend(range.rev());
+                }
+            }
+        }
+        Ok(cache)
+    }
 }
 
 #[derive(Default)]

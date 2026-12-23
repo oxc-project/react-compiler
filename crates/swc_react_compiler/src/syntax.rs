@@ -23,7 +23,8 @@ use super::scopes::SwcScopes;
 // zero-based byte offsets in this file, including for spread arguments.
 pub fn span(node: &impl Spanned, base: u32) -> Span {
     let s = node.span();
-    Span::new(s.lo.0 - base, s.hi.0 - base)
+    // Outlined components contain synthetic nodes without file positions.
+    Span::new(s.lo.0.saturating_sub(base), s.hi.0.saturating_sub(base))
 }
 
 #[derive(Clone, Copy)]
