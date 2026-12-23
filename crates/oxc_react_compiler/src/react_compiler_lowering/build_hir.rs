@@ -2181,8 +2181,19 @@ fn lower_oxc_expression<'a>(
                         lower_object_method(builder, p)?.map(Property::Lowered)
                     }
                     oxc::ObjectPropertyKind::ObjectProperty(p) => {
-                        lower_object_property_key(builder, &p.key)?
-                            .map(|key| Property::Value(key, OxcExpr(&p.value)))
+                        if p.shorthand
+                            && let oxc::Expression::Identifier(id) = &p.value
+                        {
+                            Some(aggregates::shorthand::<OxcExpr>(
+                                builder,
+                                id.name,
+                                id.span,
+                                id.reference_id.get(),
+                            )?)
+                        } else {
+                            lower_object_property_key(builder, &p.key)?
+                                .map(|key| Property::Value(key, OxcExpr(&p.value)))
+                        }
                     }
                     oxc::ObjectPropertyKind::SpreadProperty(s) => {
                         Some(Property::Spread(OxcExpr(&s.argument), s.span))

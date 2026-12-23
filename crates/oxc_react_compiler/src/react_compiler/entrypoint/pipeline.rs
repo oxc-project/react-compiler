@@ -77,6 +77,28 @@ fn run_compile_fn<'a, const EMIT: bool>(
 ) -> Result<FunctionCompile<'a>, Diagnostics> {
     let (hir, preserved) = lower(func, scope, env)?;
     let source_hash = context.source_hash;
+    // An enclosing declaration cannot be renamed by the function pass. OXC
+    // emits identifiers by spelling, so keep this root intact in that case.
+    if EMIT && env.output_mode == OutputMode::Client {
+        let shadowed = |name: &str| {
+            hir.id.is_some_and(|id| id == name)
+                || func
+                    .scope_id()
+                    .and_then(|scope_id| scope.scope_parent(scope_id))
+                    .and_then(|parent| scope.find_binding(parent, name))
+                    .is_some_and(|id| {
+                        !scope.is_type_only_binding(id) && !scope.is_ambient_binding(id)
+                    })
+        };
+        let flag = env
+            .config
+            .enable_emit_instrument_forget
+            .as_ref()
+            .and_then(|config| config.global_gating.as_deref());
+        if shadowed("Symbol") || (hir.id.is_some() && flag.is_some_and(shadowed)) {
+            return Ok(FunctionCompile::Skipped("Shadowed runtime global"));
+        }
+    }
     pipeline::run::<EMIT, _>(hir, env, scope, context, |function, env, names, fbt, opts| {
         codegen_function(ast, function, env, scope, &preserved, names, fbt, opts, source_hash)
     })

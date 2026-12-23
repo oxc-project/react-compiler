@@ -8,7 +8,7 @@ fn container(expr: Box<Expr>) -> js::JSXExprContainer {
 // that would otherwise introduce a second entity during reparsing.
 fn attribute_string(mut literal: js::Str, fbt: bool) -> js::JSXAttrValue {
     if let Some(s) = literal.value.as_str()
-        && (fbt || (s.bytes().all(|b| (32..127).contains(&b)) && !s.contains(['"', '\\'])))
+        && (fbt || !codegen::jsx_attribute_needs_expression(s))
     {
         if s.contains(['"', '\\', '&', '\n', '\r']) {
             let quote = if s.contains('"') && !s.contains('\'') { '\'' } else { '"' };

@@ -91,10 +91,25 @@ pub fn shorthand<'a, 's, E: Syntax<'a>>(
     span: Span,
     reference: E::Reference,
 ) -> Result<Property<'a, E>, OxcDiagnostic> {
+    // Unlike the TS implementation, retain the data-property semantics
+    // of {__proto__} even when renaming prevents emitting a shorthand.
+    // A non-computed __proto__: value would set the object's prototype.
+    let key = if name == "__proto__" {
+        let literal = InstructionValue::Primitive {
+            value: PrimitiveValue::String("__proto__".into()),
+            span: Some(span),
+        };
+        ObjectPropertyKey::Computed {
+            name: lower_value_to_temporary(builder, literal)?,
+            span: Some(span),
+        }
+    } else {
+        ObjectPropertyKey::Identifier { name, span: Some(span) }
+    };
     let symbol = builder.scope().resolve(reference);
     let value = read_identifier(builder, name, span, symbol)?;
     Ok(Property::Lowered(ObjectProperty {
-        key: ObjectPropertyKey::Identifier { name, span: Some(span) },
+        key,
         property_type: ObjectPropertyType::Property,
         place: lower_value_to_temporary(builder, value)?,
     }))

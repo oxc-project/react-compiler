@@ -389,9 +389,6 @@ struct OxcCompiledFunction<'a> {
 /// JSX text children containing any of these characters must be wrapped in an
 /// expression container (`{"..."}`) rather than emitted as raw JSX text.
 const JSX_TEXT_CHILD_REQUIRES_EXPR_CONTAINER_PATTERN: &[char] = &['<', '>', '&', '{', '}'];
-/// JSX string attribute values containing these characters must be wrapped in an
-/// expression container.
-const STRING_REQUIRES_EXPR_CONTAINER_CHARS: &str = "\"\\";
 
 struct BindingReferenceRenamer<'a, 'env> {
     allocator: &'a oxc_allocator::Allocator,
@@ -3005,7 +3002,7 @@ fn ox_codegen_object_expression<'a>(
                         let shorthand = matches!(
                             (&key, &value),
                             (oxc::PropertyKey::StaticIdentifier(k), oxc::Expression::Identifier(v))
-                                if k.name == v.name
+                                if k.name == v.name && k.name != "__proto__"
                         );
                         let p = oxc_ast::ast::ObjectProperty::new(
                             obj_prop.place.span.unwrap_or_default(),
@@ -3228,19 +3225,6 @@ fn ox_codegen_jsx_expression<'a>(
     Ok(OxValue::Expression(element))
 }
 
-fn ox_string_requires_expr_container(s: &str) -> bool {
-    for c in s.chars() {
-        if STRING_REQUIRES_EXPR_CONTAINER_CHARS.contains(c) {
-            return true;
-        }
-        let code = c as u32;
-        if code <= 0x1F || code == 0x7F || (0x80..=0x9F).contains(&code) || code >= 0xA0 {
-            return true;
-        }
-    }
-    false
-}
-
 fn ox_encode_jsx_text(raw: &str) -> String {
     let mut escaped = String::with_capacity(raw.len());
     for ch in raw.chars() {
@@ -3287,7 +3271,8 @@ fn ox_codegen_jsx_attribute<'a>(
             let attr_value = match inner_value {
                 oxc::Expression::StringLiteral(ref s)
                     if s.value.as_str().is_some_and(|value| {
-                        !ox_string_requires_expr_container(value) || is_fbt_operand
+                        !react_compiler_core::codegen::jsx_attribute_needs_expression(value)
+                            || is_fbt_operand
                     }) =>
                 {
                     let value = s.value;

@@ -118,7 +118,8 @@ impl<'a> Scopes<'a> {
 
     #[inline]
     fn is_taken(&self, name: &str) -> bool {
-        self.active_names.contains(name) || self.globals.contains(name)
+        // Memoization can introduce Symbol.for sentinel checks after renaming.
+        name == "Symbol" || self.active_names.contains(name) || self.globals.contains(name)
     }
 
     fn visit_identifier(&mut self, identifier_id: IdentifierId, env: &Environment<'a>) {
@@ -299,7 +300,16 @@ pub fn rename_variables<'a>(
     func: &mut ReactiveFunction<'a>,
     env: &mut Environment<'a>,
 ) -> IdentHashSet<'a> {
-    let globals = collect_referenced_globals(&func.body, env);
+    let mut globals = collect_referenced_globals(&func.body, env);
+    // These references are emitted after HIR renaming. Reserve them just
+    // like source globals so parameters and locals cannot capture them.
+    if let Some(config) = &env.config.enable_emit_instrument_forget
+        && let Some(name) = &config.global_gating
+        && env.output_mode == crate::react_compiler_hir::environment::OutputMode::Client
+        && func.id.is_some()
+    {
+        globals.insert(Ident::from_str_in(name, &env.allocator));
+    }
 
     // Phase 1: Use ReactiveFunctionVisitor to compute the rename mapping.
     // This collects DeclarationId -> IdentifierName without mutating env.

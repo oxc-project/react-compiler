@@ -17,6 +17,16 @@ use rustc_hash::{FxHashMap, FxHashSet};
 const MEMO_CACHE_SENTINEL: &str = "react.memo_cache_sentinel";
 const EARLY_RETURN_SENTINEL: &str = "react.early_return_sentinel";
 
+/// JSX attribute literals decode entities when reparsed. Unlike the TS
+/// implementation, also protect already decoded text like `&#x41;`.
+pub fn jsx_attribute_needs_expression(s: &str) -> bool {
+    s.bytes().any(|b| !(32..127).contains(&b) || matches!(b, b'"' | b'\\'))
+        || s.split('&').skip(1).any(|part| {
+            part.split_once(';')
+                .is_some_and(|(name, _)| oxc_syntax::xml_entities::decode_entity(name).is_some())
+        })
+}
+
 /// A snapshot copies handles, never the frontend ASTs they refer to.
 pub struct State<'a, T> {
     allocator: &'a Allocator,
