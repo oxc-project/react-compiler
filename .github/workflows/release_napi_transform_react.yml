@@ -13,11 +13,11 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   release:
-    if: github.repository == 'oxc-project/react-compiler'
+    if: github.repository == 'react/compiler'
     name: Release NAPI React Transform
     uses: $/.github/workflows/reusable_release_napi.yml
     with:

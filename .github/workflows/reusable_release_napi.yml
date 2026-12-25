@@ -9,7 +9,7 @@ on:
         required: true
         type: choice
         description: "Build and package without publishing"
-        options: [parser, transform, minify]
+        options: [transform-react]
       dry-run:
         type: boolean
         default: true
