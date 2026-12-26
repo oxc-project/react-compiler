@@ -55,7 +55,7 @@ pub fn dead_code_elimination<'a>(func: &mut HirFunction<'a>, env: &Environment<'
         // Collect instructions that need rewriting (not the block value)
         let retained_count = block.instructions.len();
         for i in 0..retained_count {
-            let is_block_value = block.kind != BlockKind::Block && i == retained_count - 1;
+            let is_block_value = has_block_value(block.kind) && i == retained_count - 1;
             if !is_block_value {
                 let instr_id = block.instructions[i];
                 let preserve_destructure =
@@ -158,7 +158,7 @@ fn find_referenced_identifiers<'a>(
                 let instr_id = block.instructions[i];
                 let instr = &func.instructions[instr_id.index()];
 
-                let is_block_value = block.kind != BlockKind::Block && i == instr_count - 1;
+                let is_block_value = has_block_value(block.kind) && i == instr_count - 1;
 
                 if is_block_value {
                     // Last instr of a value block is never eligible for pruning
@@ -174,7 +174,10 @@ fn find_referenced_identifiers<'a>(
                             block.terminal,
                             Terminal::MaybeThrow { handler: Some(_), .. }
                         )
-                        && value_may_throw(&instr.value))
+                        && value_may_throw(&instr.value)
+                        // Assigning a local variable does not throw. Retaining an unused
+                        // assignment without its declaration assigns an undeclared variable.
+                        && !matches!(instr.value, InstructionValue::StoreLocal { .. }))
                     || !pruneable_value(&instr.value, &state, env)
                 {
                     reference(&mut state, &env.identifiers, instr.lvalue.identifier);
@@ -445,6 +448,14 @@ fn pruneable_value(value: &InstructionValue, state: &State, env: &Environment) -
             true
         }
     }
+}
+
+/// Whether the last instruction of a block of this kind produces the value of the block.
+///
+/// Unlike the TS implementation, exclude `catch` blocks, which contain statements. Retaining an
+/// unused assignment at their end without its declaration assigns an undeclared variable.
+fn has_block_value(kind: BlockKind) -> bool {
+    !matches!(kind, BlockKind::Block | BlockKind::Catch)
 }
 
 /// Check if the CFG has any back edges (indicating loops).
