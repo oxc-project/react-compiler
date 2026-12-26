@@ -10,7 +10,7 @@
 
 use std::{cell::RefCell, mem::replace, sync::Arc};
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::BinaryOperator;
@@ -1559,11 +1559,20 @@ impl<'a> Unifier<'a> {
         Some(resolved)
     }
 
-    fn occurs_direct(v_id: TypeId, ty: &Type<'a>) -> bool {
+    /// Phis that reach the same type along many paths share its operands. `visited` holds the
+    /// operands of the checked phis, so that this does not take exponential time.
+    fn occurs_direct(
+        v_id: TypeId,
+        ty: &Type<'a>,
+        visited: &mut FxHashSet<*const Type<'a>>,
+    ) -> bool {
         match ty {
             Type::Var { id } => *id == v_id,
-            Type::Phi { operands } => operands.iter().any(|op| Self::occurs_direct(v_id, op)),
-            Type::Function { return_type, .. } => Self::occurs_direct(v_id, return_type),
+            Type::Phi { operands } => {
+                visited.insert(operands.as_ptr())
+                    && operands.iter().any(|op| Self::occurs_direct(v_id, op, visited))
+            }
+            Type::Function { return_type, .. } => Self::occurs_direct(v_id, return_type, visited),
             _ => false,
         }
     }
@@ -1572,7 +1581,7 @@ impl<'a> Unifier<'a> {
         if let Type::Var { id: v_id } = v
             && !self.rhs_vars.contains(v_id.index())
         {
-            return Self::occurs_direct(*v_id, ty);
+            return Self::occurs_direct(*v_id, ty, &mut FxHashSet::default());
         }
         let mut current = ty;
         loop {

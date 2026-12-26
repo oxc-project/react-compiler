@@ -1,0 +1,128 @@
+---
+source: crates/oxc_react_compiler/tests/snapshot.rs
+input_file: crates/oxc_react_compiler/fixtures/repro-type-inference-shared-phis.js
+---
+import { c as _c } from "react/compiler-runtime";
+// Each inner loop produces phis over the phis of the previous one, so the number of paths through
+// them grows exponentially. Type inference must not walk each path separately.
+function run(callback) {
+	const $ = _c(3);
+	let a = 0;
+	let b = "b";
+	while (callback()) {
+		while (callback()) {
+			const previous = a;
+			a = b;
+			b = previous;
+		}
+		while (callback()) {
+			const previous_0 = a;
+			a = b;
+			b = previous_0;
+		}
+		while (callback()) {
+			const previous_1 = a;
+			a = b;
+			b = previous_1;
+		}
+		while (callback()) {
+			const previous_2 = a;
+			a = b;
+			b = previous_2;
+		}
+		while (callback()) {
+			const previous_3 = a;
+			a = b;
+			b = previous_3;
+		}
+		while (callback()) {
+			const previous_4 = a;
+			a = b;
+			b = previous_4;
+		}
+		while (callback()) {
+			const previous_5 = a;
+			a = b;
+			b = previous_5;
+		}
+		while (callback()) {
+			const previous_6 = a;
+			a = b;
+			b = previous_6;
+		}
+		while (callback()) {
+			const previous_7 = a;
+			a = b;
+			b = previous_7;
+		}
+		while (callback()) {
+			const previous_8 = a;
+			a = b;
+			b = previous_8;
+		}
+		while (callback()) {
+			const previous_9 = a;
+			a = b;
+			b = previous_9;
+		}
+		while (callback()) {
+			const previous_10 = a;
+			a = b;
+			b = previous_10;
+		}
+		while (callback()) {
+			const previous_11 = a;
+			a = b;
+			b = previous_11;
+		}
+		while (callback()) {
+			const previous_12 = a;
+			a = b;
+			b = previous_12;
+		}
+		while (callback()) {
+			const previous_13 = a;
+			a = b;
+			b = previous_13;
+		}
+		while (callback()) {
+			const previous_14 = a;
+			a = b;
+			b = previous_14;
+		}
+	}
+	let t0;
+	if ($[0] !== a || $[1] !== b) {
+		t0 = [a, b];
+		$[0] = a;
+		$[1] = b;
+		$[2] = t0;
+	} else {
+		t0 = $[2];
+	}
+	return t0;
+}
+function Component(t0) {
+	const $ = _c(2);
+	const { count } = t0;
+	let t1;
+	if ($[0] !== count) {
+		const calls = [];
+		t1 = run(() => calls.push(null) <= count).join();
+		$[0] = count;
+		$[1] = t1;
+	} else {
+		t1 = $[1];
+	}
+	return t1;
+}
+export const FIXTURE_ENTRYPOINT = {
+	fn: Component,
+	params: [{ count: 4 }],
+	sequentialRenders: [
+		{ count: 4 },
+		{ count: 4 },
+		{ count: 5 },
+		{ count: 4 }
+	]
+};
